@@ -14,7 +14,7 @@ Usage:
     sign_out()
 """
 
-from rho.modules.db import get_client
+from rho.modules.db import get_client, drop_client
 
 
 def sign_up(email, password, full_name=None, role=None):
@@ -80,8 +80,11 @@ def try_restore_session(refresh_token):
 
 
 def sign_out():
-    """Sign out the current user."""
-    get_client().auth.sign_out()
+    """Sign out the current user and forget this session's client."""
+    try:
+        get_client().auth.sign_out()
+    finally:
+        drop_client()
 
 
 def get_current_user():

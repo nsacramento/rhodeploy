@@ -47,59 +47,21 @@ def accept_invite(token):
     """
     Accept an invite token.  Call this when an instructor visits the invite URL.
 
-    1. Validates the token is pending and not expired.
-    2. Creates an `instructor_students` row (status='accepted').
-    3. Marks the invite as 'accepted'.
+    All checks happen inside the database function accept_instructor_invite()
+    (migration 003): the invite must exist, be unused, be unexpired and belong to
+    someone else. Links can't be created any other way.
 
     Returns
     -------
     dict  {"ok": True, "student_id": ...}  or  {"ok": False, "error": ...}
     """
-    sb = get_client()
-
-    # Fetch the invite
-    rows = (
-        sb.table("instructor_invites")
-        .select("*")
-        .eq("token", token)
-        .eq("status", "pending")
-        .execute()
-        .data or []
-    )
-    if not rows:
-        return {"ok": False, "error": "Invite not found, already used, or expired."}
-
-    invite = rows[0]
-    student_id = invite["student_id"]
-
     try:
-        instructor_id = sb.auth.get_user().user.id
+        res = get_client().rpc("accept_instructor_invite", {"p_token": str(token)}).execute().data
     except Exception:
-        return {"ok": False, "error": "You must be signed in to accept an invite."}
-
-    if instructor_id == student_id:
-        return {"ok": False, "error": "You cannot be your own instructor."}
-
-    # Check for duplicate connection
-    existing = (
-        sb.table("instructor_students")
-        .select("id")
-        .eq("instructor_id", instructor_id)
-        .eq("student_id", student_id)
-        .execute()
-        .data or []
-    )
-    if not existing:
-        sb.table("instructor_students").insert({
-            "instructor_id": instructor_id,
-            "student_id":    student_id,
-            "status":        "accepted",
-        }).execute()
-
-    # Mark invite used
-    sb.table("instructor_invites").update({"status": "accepted"}).eq("token", token).execute()
-
-    return {"ok": True, "student_id": student_id}
+        return {"ok": False, "error": "The invite could not be checked. Please try again in a minute."}
+    if isinstance(res, list):
+        res = res[0] if res else None
+    return res or {"ok": False, "error": "Invite not found, already used, or expired."}
 
 
 def cancel_invite(token):

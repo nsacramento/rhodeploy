@@ -3,9 +3,9 @@ Rho — ACS (Airman Certification Standards) skills module
 Tracks student pilot proficiency against FAA Private Pilot ACS (PAR-ACS-9).
 
 Rating scale (per flight):
-    1 — 🔴  Below standard   (attempted but did not meet ACS standard)
-    2 — 🟡  Needs work       (marginal; approaching standard)
-    3 — 🟢  Met standard     (performed to ACS standard for this flight)
+    1 — Below standard   (attempted but did not meet ACS standard)
+    2 — Needs work       (marginal; approaching standard)
+    3 — Met standard     (performed to ACS standard for this flight)
 
 Skills are logged per flight. The matrix view shows one column per flight,
 allowing progress over time to be tracked visually. Overall score is derived
@@ -105,9 +105,9 @@ RATING_LABELS = {
 }
 
 RATING_ICONS = {
-    1: "🔴",
-    2: "🟡",
-    3: "🟢",
+    1: "R",
+    2: "Y",
+    3: "G",
 }
 
 # Condition → ACS tasks + minimum rating required (for skill-aware go/no-go)
@@ -274,8 +274,8 @@ def get_readiness_summary(latest_per_task=None):
         "total":  total,
         "pct":    pct,
         "summary": (
-            f"🟢 {green} at standard  🟡 {yellow} in progress  "
-            f"🔴 {red} below standard  ⬜ {blank} not yet practiced  "
+            f"{green} at standard, {yellow} in progress, "
+            f"{red} below standard, {blank} not yet practiced  "
             f"| Checkride readiness: {pct}%"
         ),
     }
@@ -318,7 +318,7 @@ def get_training_plan(latest_per_task=None):
             "name":      task["name"],
             "area_name": task["area_name"],
             "rating":    rating,
-            "icon":      RATING_ICONS.get(rating, "⬜"),
+            "icon":      RATING_ICONS.get(rating, "-"),
             "priority":  priority,
             "reason":    reason,
         })

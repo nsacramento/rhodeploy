@@ -21,11 +21,11 @@ AIRCRAFT_TYPES = {
         "model":             "152",
         "engine_hp":         110,
         # V-speeds (KIAS)
-        "vx":                67,    # best angle of climb
-        "vy":                75,    # best rate of climb
+        "vx":                55,    # best angle of climb
+        "vy":                67,    # best rate of climb
         "vg":                60,    # best glide
-        "vs0":               43,    # stall, full flaps
-        "vs1":               50,    # stall, clean
+        "vs0":               35,    # stall, full flaps
+        "vs1":               40,    # stall, clean
         "va":                104,   # maneuvering (at max gross)
         "vfe":               85,    # max flaps extended (first notch)
         "vno":               111,   # max structural cruise
@@ -65,14 +65,14 @@ AIRCRAFT_TYPES = {
         "model":             "172N",
         "engine_hp":         160,
         "vx":                59,
-        "vy":                67,
+        "vy":                73,
         "vg":                65,
-        "vs0":               40,
-        "vs1":               48,
-        "va":                96,
+        "vs0":               41,
+        "vs1":               47,
+        "va":                97,
         "vfe":               85,
-        "vno":               127,
-        "vne":               158,
+        "vno":               128,
+        "vne":               160,
         "max_gross_lbs":     2300,
         "empty_weight_lbs":  1393,
         "useful_load_lbs":   907,
@@ -109,7 +109,7 @@ AIRCRAFT_TYPES = {
         "vg":                68,
         "vs0":               40,
         "vs1":               48,
-        "va":                102,
+        "va":                105,
         "vfe":               85,
         "vno":               129,
         "vne":               163,

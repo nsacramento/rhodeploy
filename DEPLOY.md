@@ -11,6 +11,14 @@ Run `supabase_migration_001.sql` in the Supabase Dashboard → SQL editor **afte
 - Adds `brief_at` (TIMESTAMPTZ) to `flights`
 - Adds RLS policy so students can read their own instructor ratings
 
+## Migration 003 (security + My Files + favorites)
+Run `supabase_migration_003_security_my_files.sql` **before** deploying the code that uses it.
+- Instructor links can only be created from a valid, unused, unexpired invite
+- Private `user_documents` table and `user-files` storage bucket for My Files
+- `favorites` column on `profiles`
+- Its last query lists existing instructor links. Check you recognize every pair.
+(Migration 002 was for Middle Seat, which moved out of Rho. Its tables are unused and can stay.)
+
 ## Install Python dependencies
 ```bash
 pip3 install contextily --break-system-packages

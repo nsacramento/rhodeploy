@@ -136,3 +136,22 @@ def get_pending_invites():
         .execute()
     )
     return resp.data or []
+
+
+# ── Favorites (short list of procedures and techniques) ───────────────────────
+
+DEFAULT_FAVORITES = ["pattern_practice", "slow_flight", "power_on_stall", "power_off_stall", "steep_turns"]
+
+
+def get_favorites():
+    """Library keys this account starred, in order. Starter list until they change it."""
+    favs = (get_profile() or {}).get("favorites")
+    return list(favs) if isinstance(favs, list) else list(DEFAULT_FAVORITES)
+
+
+def save_favorites(keys):
+    """Save the short list. Raises if nothing was saved."""
+    sb = get_client()
+    uid = sb.auth.get_user().user.id
+    if not sb.table("profiles").update({"favorites": list(keys)}).eq("id", uid).execute().data:
+        raise RuntimeError("Save your profile first, then add favorites.")

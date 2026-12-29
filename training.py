@@ -39,11 +39,12 @@ TRAINING_NUMBERS = {
         "sf_entry_rpm": "1,500–1,700 rpm", "sf_hold_rpm": "~2,000 rpm",
         "sf_slow": "60 kt", "sf_target": "55 kt",
         "vfe10": "110 kt", "vfe_full": "85 kt", "flaps_full": "30°",
-        "pos_approach": "65 kt", "pon_speed": "55–60 kt",
+        "pos_approach": "60 kt", "pon_speed": "55 kt",
         "cruise_rpm": "2,400 rpm", "st_speed": "90–95 kt", "gr_speed": "~90 kt",
-        "dw_rpm": "2,200 rpm", "dw_speed": "85–90 kt", "abeam_rpm": "1,500 rpm",
+        "dw_rpm": "2,100 rpm", "dw_speed": "85–90 kt", "abeam_rpm": "1,700 rpm",
         "abeam_speed": "75–80 kt", "base_speed": "70 kt", "final_speed": "65 kt",
-        "carb": "Fuel pump/mixture per checklist (fuel injected — no carb heat)",
+        "carb": "Carb heat: none (fuel injected)",
+        "desc_rpm": "2,100 rpm or less", "turn_alt": "500 ft", "level_alt": "800 ft (stop the climb)", "base_alt": "600 ft",
     },
 }
 
@@ -60,6 +61,9 @@ def fill(text, aircraft=None):
         if ac.get(k):
             vals[k] = f"{ac[k]} kt"
     vals.update(TRAINING_NUMBERS.get(ac.get("model") or "", {}))
+    for k, d in (("desc_rpm", "about 2,100 rpm or less"), ("turn_alt", "within 300 ft of pattern altitude"),
+                 ("level_alt", "pattern altitude"), ("base_alt", "about 400 ft below pattern altitude")):
+        vals.setdefault(k, d)
     if "carb" not in vals:
         vals["carb"] = "Carb heat ON (if carbureted)"
     vals["ac"] = ac.get("display") or "your aircraft"
@@ -79,14 +83,16 @@ def all_text(item):
     out = [item.get("title", ""), item.get("summary", ""), item.get("why", "")]
     for k in ("setup", "steps", "recovery", "standards", "errors", "watch"):
         out += item.get(k) or []
-    for _, steps in item.get("phases") or []:
-        out += steps
+    for label, steps in (item.get("phases") or []) + (item.get("sections") or []):
+        out += [label] + list(steps)
+    for tb in item.get("tables") or []:
+        out += list(tb["head"]) + [c for row in tb["rows"] for c in row]
     return " ".join(out)
 
 
 # ── Shared snippets ───────────────────────────────────────────────────────────
 
-_CLEAR = "Clearing turns"
+_CLEAR = "**CASF:** clearing turns, altitude, safe place to land, fuel on both"
 _BUG = "Choose / bug heading + altitude (recover ≥ 1,500 ft AGL)"
 _STALL_RECOVER = [
     "Nose down — reduce angle of attack (horn/buffet stops)",
@@ -107,77 +113,85 @@ PROCEDURES = [
         "key": "slow_flight",
         "title": "Slow Flight",
         "acs": "VII-A",
+        "visual": [],
         "summary": "Fly just above the stall warning. Pitch = airspeed, power = altitude.",
         "steps": [
             _CLEAR,
-            _BUG,
-            "{carb}",
+            "Choose and bug your heading and altitude",
             "Power {sf_entry_rpm}",
-            "Slight back pressure — hold altitude",
+            "Slight back pressure to maintain altitude",
             "Flaps 10° below {vfe10}",
             "Flaps 20° below {vfe_full}",
             "Flaps {flaps_full} below {vfe_full}",
             "Airspeed to {sf_slow}",
             "Add power to {sf_hold_rpm}",
-            "Final speed {sf_target} — right rudder, ball centered",
-            "Fly straight, turns, climbs, descents as assigned",
+            "Final speed {sf_target}",
         ],
         "recovery": [
-            "Full power, carb heat OFF",
-            "Nose down to hold altitude as speed builds",
+            "Full power (carb heat OFF if equipped)",
+            "Lower the nose to hold altitude as speed builds",
             "Flaps up in steps (20° → 10° → 0°)",
             "Cruise power, trim",
         ],
         "standards": ["Altitude ±100 ft", "Heading ±10°", "Airspeed +10 / −0 kt", "Bank ±10°",
                       "No stall horn"],
         "watch": ["Stall horn = too slow", "Losing altitude while slowing", "Not enough right rudder"],
-        "source": "Airplane Flying Handbook — Slow flight",
+        "source": "Nic's flight notes (M1); Airplane Flying Handbook — Slow flight",
     },
     {
         "key": "power_off_stall",
         "title": "Power-Off Stall (approach to landing)",
         "acs": "VII-B",
+        "visual": ["stall_power_off"],
         "summary": "Stall in landing configuration — like the flare or base-to-final.",
         "steps": [
             _CLEAR,
-            _BUG,
-            "{carb}",
-            "Power {sf_entry_rpm} — hold altitude",
+            "Choose and bug your heading and altitude",
+            "Power {sf_entry_rpm}",
+            "Slight back pressure to maintain altitude",
             "Flaps 10° below {vfe10}",
-            "Flaps 20° → {flaps_full} below {vfe_full}",
-            "At {pos_approach}: pitch for a stabilized descent",
-            "Power IDLE",
-            "Raise nose smoothly to landing attitude — hold heading (or ≤ 20° bank)",
-            "Hold it: horn → buffet → break",
+            "Flaps 20° below {vfe_full}",
+            "Flaps {flaps_full} below {vfe_full}",
+            "At {pos_approach}: nose down to start a descent",
+            "Power IDLE, then pitch up past the landing attitude until it stalls",
         ],
-        "recovery": _STALL_RECOVER,
+        "recovery": [
+            "Nose down, full throttle, flaps to 20°",
+            "Wings level, right rudder, ball centered",
+            "Climbing: flaps to 10°",
+            "Still climbing: flaps to 0°",
+            "Return to your altitude and heading",
+        ],
         "standards": ["Heading ±10° / bank ±10° (≤ 20°)", "Recover promptly after the stall",
                       "Recover ≥ 1,500 ft AGL", "No secondary stall or spin"],
         "watch": ["Power before nose down", "Pulling up too fast → secondary stall",
                   "All flaps up at once → sink"],
-        "source": "Airplane Flying Handbook — Stalls",
+        "source": "Nic's flight notes (M5); Airplane Flying Handbook — Stalls",
     },
     {
         "key": "power_on_stall",
         "title": "Power-On Stall (departure)",
         "acs": "VII-C",
+        "visual": ["stall_power_on"],
         "summary": "Stall in takeoff configuration with climb power — like pulling too hard after takeoff.",
         "steps": [
             _CLEAR,
-            _BUG,
-            "Power {sf_entry_rpm} — hold altitude",
-            "Flaps as for takeoff (usually 0°–10°)",
-            "Slow to {pon_speed} (liftoff speed)",
-            "Full power (at least 65%)",
-            "Pitch up smoothly (~15–20° nose up)",
-            "Lots of right rudder — ball centered",
-            "Hold heading (or ≤ 20° bank) until the break",
+            "Choose and bug your heading and altitude",
+            "Power {sf_entry_rpm}",
+            "Slight back pressure to maintain altitude",
+            "Slow to rotation speed, {pon_speed}",
+            "Full power, right rudder, pitch up until it stalls",
         ],
-        "recovery": _STALL_RECOVER,
+        "recovery": [
+            "Nose down",
+            "Wings level, ball centered, full power",
+            "Pitch for the climb: Vy {vy}",
+            "Return to your altitude and heading",
+        ],
         "standards": ["Heading ±10° / bank ±10° (≤ 20°)", "Power ≥ 65%",
                       "Recover promptly after the stall", "Recover ≥ 1,500 ft AGL"],
         "watch": ["Left wing drops — not enough right rudder", "Pitch way too high"],
-        "source": "Airplane Flying Handbook — Stalls",
+        "source": "Nic's flight notes (M4); Airplane Flying Handbook — Stalls",
     },
     {
         "key": "steep_turns",
@@ -224,66 +238,68 @@ PROCEDURES = [
         "key": "pattern_practice",
         "title": "Pattern Practice (takeoffs & landings)",
         "acs": "III-B",
-        "summary": "The traffic pattern, leg by leg — power, flaps, speeds, calls.",
+        "visual": ["pattern"],
+        "summary": "The traffic pattern, leg by leg — power, flaps, speeds. Your airport's published "
+                   "pattern altitude and direction always win.",
         "phases": [
             ("Departure / upwind", [
-                "Takeoff — climb at Vy {vy}",
-                "Past the runway end, within 300 ft of pattern altitude: turn crosswind",
-                "Level at pattern altitude (usually 1,000 ft AGL — check Chart Supplement)",
-                "Power {dw_rpm} — {dw_speed}",
+                "Rotate at 55 kt in a 172 (Vr per your POH)",
+                "Full throttle, climb at Vy {vy}",
+                "Hold the runway heading, corrected for wind, to {turn_alt}",
+            ]),
+            ("Crosswind", [
+                "Turn crosswind, still climbing",
+                "Hold it for about 3 seconds, then turn downwind",
             ]),
             ("Downwind", [
-                "About ½ mile from the runway, parallel to it",
+                "Level off at {level_alt}",
+                "Throttle back to {dw_rpm}",
                 "Before-landing checklist",
-                "Call: \"___ traffic, N___, left downwind runway __\"",
+                "Call your position",
             ]),
             ("Abeam the numbers", [
-                "{carb}",
                 "Power {abeam_rpm}",
                 "Flaps 10° below {vfe10}",
-                "Pitch for {abeam_speed} — start descent",
+                "Descend at 500 ft per minute",
             ]),
             ("Base (runway 45° behind you)", [
-                "Turn base — call it",
+                "Turn base at {base_alt}",
                 "Flaps 20° below {vfe_full}",
-                "{base_speed}",
+                "Check that final is clear before you turn",
             ]),
             ("Final", [
-                "Turn final — call it",
-                "Flaps {flaps_full}",
-                "{final_speed} — pick your aim point",
+                "{final_speed}",
+                "Flaps {flaps_full} below {vfe_full}",
                 "Stabilized by 300 ft AGL or GO AROUND",
-                "Over the fence: power idle, flare, mains first",
-            ]),
-            ("Touch-and-go (only if your CFI approves)", [
-                "Stay on centerline — flaps UP, carb heat OFF",
-                "Full power — rotate, Vy {vy}",
             ]),
         ],
         "standards": ["Pattern altitude ±100 ft", "Airspeed ±10 kt",
                       "Approach speed +10 / −5 kt", "Touchdown within 400 ft of the point"],
         "watch": ["Overshooting base-to-final — never skid it around with rudder",
-                  "Rushed checklist", "Unstable approach — go around"],
-        "source": "AIM 4-3-3; Airplane Flying Handbook — Approaches and landings",
+                  "Altitudes here are above the ground: add field elevation",
+                  "The FAA standard is to turn crosswind within 300 ft of pattern altitude",
+                  "Unstable approach — go around"],
+        "source": "Nic's pattern notes; AIM 4-3-2 and 4-3-3; Airplane Flying Handbook",
     },
     {
         "key": "emergency_landing",
         "title": "Emergency Approach & Landing (engine failure)",
         "acs": "IX-B",
-        "summary": "A-B-C-D-E. Fly the airplane first.",
+        "visual": ["emergency_pattern"],
+        "summary": "A-B-C-D-E. Fly the airplane first. This is the memory flow, not a substitute for your checklist.",
         "steps": [
             "**A**irspeed — best glide {vg}, trim",
-            "**B**est field — into the wind, within glide range, turn toward it",
-            "**C**hecklist — fuel BOTH, mixture RICH, carb heat ON, primer IN & locked, mags BOTH / try L-R",
-            "**D**eclare — 121.5, \"MAYDAY ×3\", squawk 7700",
-            "**E**xecute — fly a pattern to the field, aim ⅓ in, flaps when it's made",
-            "Before touchdown: mixture CUTOFF, fuel OFF, mags OFF, master OFF (after flaps), doors unlatched",
+            "**B**est place to land — into the wind, within glide range, turn toward it",
+            "**C**hecklist — try to restart with your airplane's engine-failure checklist, if there is time",
+            "**D**eclare — squawk 7700, \"MAYDAY\" three times on 121.5 or the frequency you're on",
+            "**E**xecute and evacuate — belts tight, doors unlatched, land, get out",
+            "Aim to pass abeam the field at about 1,000 ft AGL, then turn and land into the wind",
             "Right after takeoff? Nose down, land ahead (±30°) — no turnback",
         ],
         "standards": ["Best glide ±10 kt", "Field within gliding distance", "Plan and fly a pattern",
                       "Checklists complete"],
         "watch": ["Late best glide", "Stretching the glide", "Field behind you"],
-        "source": "Airplane Flying Handbook — Emergency procedures",
+        "source": "Nic's flight notes (M6); Airplane Flying Handbook — Emergency procedures",
     },
     {
         "key": "emergency_descent",
@@ -371,6 +387,7 @@ TECHNIQUES = [
     },
     {
         "key": "crosswind_landing",
+        "visual": ["crosswind"],
         "title": "Crosswind Landing",
         "acs": "IV-B",
         "summary": "Crab on final, then wing-low (sideslip) to touch down aligned with the centerline.",
@@ -557,6 +574,7 @@ TECHNIQUES = [
     },
     {
         "key": "pattern_entry",
+        "visual": ["entry45"],
         "title": "Non-Towered Airport Pattern Entry",
         "acs": "III-B",
         "summary": "Self-announce, enter on the 45° to downwind at pattern altitude.",
@@ -582,6 +600,7 @@ TECHNIQUES = [
     },
     {
         "key": "wake_turbulence",
+        "visual": ["wake"],
         "title": "Wake Turbulence Avoidance",
         "acs": None,
         "summary": "Stay above and upwind of a larger aircraft's flight path.",
@@ -673,6 +692,13 @@ TECHNIQUES = [
         "source": "Pilot's Handbook of Aeronautical Knowledge — Navigation",
     },
 ]
+
+from rho.modules.training_library import NEW_PROCEDURES, NEW_TECHNIQUES, CATEGORY, PROC_CATS, TECH_CATS  # noqa: E402
+
+PROCEDURES = [dict(i, cat=CATEGORY[i["key"]]) for i in PROCEDURES] + NEW_PROCEDURES
+TECHNIQUES = [dict(i, cat=CATEGORY[i["key"]]) for i in TECHNIQUES] + NEW_TECHNIQUES
+PROCEDURES.sort(key=lambda i: PROC_CATS.index(i["cat"]))
+TECHNIQUES.sort(key=lambda i: TECH_CATS.index(i["cat"]))
 
 ITEMS = {i["key"]: i for i in PROCEDURES + TECHNIQUES}
 PROCEDURE_KEYS = {i["key"] for i in PROCEDURES}

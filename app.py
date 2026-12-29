@@ -5,6 +5,7 @@ Streamlit V1 web application
 Run with: streamlit run app.py
 """
 
+import base64
 import streamlit as st
 import pandas as pd
 import os
@@ -20,9 +21,11 @@ import matplotlib.patches as mpatches
 sys.path.insert(0, ".")
 
 # ── Page config ───────────────────────────────────────────────────────────────
+from rho.modules.brand import favicon, logo_data_uri, ICON as BRAND_ICON  # noqa: E402
+
 st.set_page_config(
     page_title="Rho — Student Pilot Co-Pilot",
-    page_icon="✈",
+    page_icon=favicon(),
     layout="wide",
     initial_sidebar_state="collapsed",
 )
@@ -213,10 +216,26 @@ td.cell-total-blank { background: #e2e8f0; color: #94a3b8; text-align: center; }
         display: block !important;
     }
 
-    /* Allow 4-wide metric rows to wrap into 2×2 */
-    [data-testid="stHorizontalBlock"] { flex-wrap: wrap !important; }
-    [data-testid="stHorizontalBlock"] > div { min-width: 48% !important; flex: 0 0 48% !important; }
+    /* Rows of 4 or more wrap into 2×2. Rows of 2 or 3 must stay on one line:
+       wrapping them pushed centered pages off to the right. */
+    [data-testid="stHorizontalBlock"]:has(> div:nth-child(4)) { flex-wrap: wrap !important; }
+    [data-testid="stHorizontalBlock"]:has(> div:nth-child(4)) > div {
+        min-width: calc(50% - 1rem) !important; flex: 1 1 calc(50% - 1rem) !important; }
 }
+
+/* Centered pages (sign-in, notice): same on every screen, no spacer columns */
+.st-key-login_box      { max-width: 560px; margin-left: auto; margin-right: auto; }
+.st-key-disclaimer_box { max-width: 720px; margin-left: auto; margin-right: auto; }
+
+/* Top bar stays on one line on phones */
+@media screen and (max-width: 640px) {
+    .st-key-topbar [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; gap: 0.5rem !important; }
+    .st-key-topbar [data-testid="stHorizontalBlock"] > div { min-width: 0 !important; flex: 1 1 auto !important; width: auto !important; }
+}
+
+/* Training diagrams: fit wide screens, swipe sideways on phones */
+.rho-fig { overflow-x: auto; margin: 0.25rem 0 0.75rem; }
+.rho-fig img { display: block; width: 100%; max-width: 760px; min-width: 600px; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -250,9 +269,12 @@ from rho.modules.acs import (
     ACS_TASKS, RATING_LABELS,
 )
 from rho.modules.airport import get_airports_by_state
-from rho.modules.middle_seat_ui import page_middle_seat
+from rho.modules.my_files_ui import page_my_files
+from rho.modules.references import LINKS as REFERENCE_LINKS
+from rho.modules.forms import blank_navlog_pdf, preflight_worksheet_pdf
+from rho.modules.visuals import get as get_visual
 from rho.modules.profile import (
-    create_or_update_profile, get_profile,
+    create_or_update_profile, get_profile, get_favorites, save_favorites,
     get_my_students, get_my_instructor, get_pending_invites,
 )
 from rho.modules.instructor import (
@@ -426,11 +448,10 @@ def show_disclaimer():
     </style>
     """, unsafe_allow_html=True)
 
-    _, col, _ = st.columns([1, 3, 1])
-    with col:
+    with st.container(key="disclaimer_box"):
         st.markdown("""
         <div class="disclaimer-box">
-          <div class="disclaimer-title">✈ Important Notice — Please Read Before Continuing</div>
+          <div class="disclaimer-title">Important Notice — Please Read Before Continuing</div>
           <div class="disclaimer-body">
             <p>By using Rho, you acknowledge and agree to the following:</p>
             <ul>
@@ -446,7 +467,7 @@ def show_disclaimer():
         """, unsafe_allow_html=True)
 
         if st.button(
-            "I Understand & Agree — Continue to Rho ✈",
+            "I Understand & Agree — Continue to Rho",
             type="primary",
             use_container_width=True,
             key="disclaimer_agree_btn",
@@ -520,22 +541,14 @@ def show_auth(cookie_manager):
     </style>
     """, unsafe_allow_html=True)
 
-    col = st.columns([1, 2, 1])[1]
-    with col:
-        st.markdown("""
+    with st.container(key="login_box"):
+        st.markdown(f"""
         <div class="rho-login-header">
-            <div class="rho-login-logo">✈</div>
-            <p class="rho-login-title">Rho</p>
-            <p class="rho-login-tagline">Student Pilot Co-Pilot · VFR Flight Planning</p>
+            <img src="{logo_data_uri(height=126)}" alt="Rho Co-Pilot" style="width:330px;height:auto;max-width:88%;margin:0.5rem auto 0.9rem;display:block;">
+            <p class="rho-login-tagline">VFR flight planning and training for student pilots</p>
         </div>
         """, unsafe_allow_html=True)
         st.divider()
-        if st.query_params.get("ms"):
-            st.markdown(
-                "<div style='background:rgba(255,255,255,0.15);border:1px solid rgba(255,255,255,0.35);"
-                "border-radius:8px;padding:0.8rem 1rem;color:#fff;font-size:0.9rem;margin-bottom:0.6rem;'>"
-                "🪑 <b>You've been challenged to Middle Seat!</b> Sign in or create a free account "
-                "to accept.</div>", unsafe_allow_html=True)
         tab_in, tab_up = st.tabs(["Sign In", "Create Account"])
         with tab_in:
             with st.form("signin"):
@@ -621,7 +634,7 @@ def show_auth(cookie_manager):
                                     f"<div style='background:rgba(255,255,255,0.15);border:1px solid "
                                     f"rgba(255,255,255,0.35);border-radius:8px;padding:1rem;"
                                     f"color:#ffffff;font-size:0.9rem;'>"
-                                    f"✅ <b>Almost there!</b> A confirmation link has been sent to "
+                                    f"<b>Almost there!</b> A confirmation link has been sent to "
                                     f"<b>{email}</b>. Click it to activate your account, "
                                     f"then come back here and sign in."
                                     f"</div>",
@@ -636,7 +649,7 @@ def show_auth(cookie_manager):
                                 f"<div style='background:rgba(255,255,255,0.15);border:1px solid "
                                 f"rgba(255,255,255,0.35);border-radius:8px;padding:1rem;"
                                 f"color:#ffffff;font-size:0.9rem;'>"
-                                f"✅ <b>Almost there!</b> A confirmation link has been sent to "
+                                f"<b>Almost there!</b> A confirmation link has been sent to "
                                 f"<b>{email}</b>. Click it to activate your account, "
                                 f"then come back here and sign in."
                                 f"</div>",
@@ -644,33 +657,6 @@ def show_auth(cookie_manager):
                             )
                         else:
                             st.error(f"Sign-up failed: {e}")
-
-    # ── Middle Seat — guest play, no account needed ──────────────────────────
-    _gcol = st.columns([1, 2, 1])[1]
-    with _gcol:
-        st.markdown(
-            "<div style='text-align:center;color:#cfe3f7;margin-top:1.4rem;font-size:0.88rem;'>"
-            "Waiting to board? 🪑</div>", unsafe_allow_html=True)
-        if st.button("Play Middle Seat — no account needed", use_container_width=True,
-                     key="ms_guest_btn"):
-            st.session_state.ms_guest = True
-            st.rerun()
-
-
-def show_guest_middle_seat():
-    """Middle Seat for visitors who aren't signed in (vs the bot, nothing saved)."""
-    c1, c2 = st.columns([5, 2])
-    with c1:
-        st.markdown(
-            "<div style='font-size:1.1rem;font-weight:800;color:#1e293b;padding:6px 0;"
-            "letter-spacing:-0.5px;'>✈ Rho <span style='font-weight:500;color:#64748b;"
-            "font-size:0.85rem;'>· guest</span></div>", unsafe_allow_html=True)
-    with c2:
-        if st.button("Sign in / Create account", use_container_width=True, key="ms_guest_signin"):
-            st.session_state.ms_guest = False
-            st.rerun()
-    page_middle_seat(guest=True)
-
 
 # ── Navigation ────────────────────────────────────────────────────────────────
 
@@ -690,26 +676,28 @@ def show_nav():
     name_display = st.session_state.user_name or st.session_state.user_email or "Pilot"
     role_display = (st.session_state.user_role or "student").capitalize()
 
-    # Top nav = flight support only. Account pages live in the account menu.
-    pages = [
-        ("Home",             "home"),
-        ("Pre-Flight Brief", "preflight"),
-        ("Flight Log",       "logbook"),
-        ("ACS Skills",       "skills"),
-        ("Procedures",       "procedures"),
-        ("Techniques",       "techniques"),
-        ("Tools",            "tools"),
-        ("🪑 Middle Seat",    "middle_seat"),
+    # Five sections. A section with more than one page shows a second row.
+    # To add the training games: add ("Games", "games") to Train.
+    sections = [
+        ("Home",     [("Home", "home")]),
+        ("Fly",      [("Pre-Flight Brief", "preflight"), ("Flight Log", "logbook"), ("Tools", "tools")]),
+        ("Train",    [("Procedures", "procedures"), ("Techniques", "techniques"),
+                      ("References", "references")]),
+        ("Progress", [("ACS Skills", "skills")]),
+        ("My Files", [("My Files", "my_files")]),
     ]
     if st.session_state.user_role == "instructor":
-        pages.append(("Students", "instructor"))
+        sections.append(("Students", [("Students", "instructor")]))
 
     # ── Top bar: brand + pilot info + account menu ───────────────────────────
-    brand_col, info_col, acct_col = st.columns([1, 5, 2])
+    with st.container(key="topbar"):
+        brand_col, info_col, acct_col = st.columns([1, 5, 2])
     with brand_col:
         st.markdown(
-            "<div style='font-size:1.1rem;font-weight:800;color:#1e293b;"
-            "padding:6px 0;letter-spacing:-0.5px;'>✈ Rho</div>",
+            "<div style='font-size:1.1rem;font-weight:800;color:#1e293b;white-space:nowrap;"
+            "padding:6px 0;letter-spacing:-0.5px;display:flex;align-items:center;gap:6px;'>"
+            f"<img src='{logo_data_uri(height=28, mark=BRAND_ICON, fg='#0d2a4a', accent='#0284c7')}' "
+            "alt='' style='height:28px;'>Rho</div>",
             unsafe_allow_html=True,
         )
     with info_col:
@@ -720,7 +708,7 @@ def show_nav():
             unsafe_allow_html=True,
         )
     with acct_col:
-        with st.popover("👤  Account", use_container_width=True):
+        with st.popover("Account", use_container_width=True):
             for _lbl, _key in (("Profile", "profile"), ("Guide", "guide"), ("Feedback", "feedback")):
                 if st.button(_lbl, key=f"acct_{_key}", use_container_width=True,
                              type="primary" if st.session_state.current_page == _key else "secondary"):
@@ -729,35 +717,39 @@ def show_nav():
             st.divider()
             if st.button("Sign Out", key="signout", use_container_width=True):
                 sign_out()
-                for k in ("authenticated", "user_email", "user_role", "user_name",
-                          "last_brief", "pending_skills_flight", "instr_student_id",
-                          "aircraft_type", "aircraft_tail", "generated_invite_link",
-                          "invite_email", "feedback_ids"):
-                    st.session_state[k] = False if k == "authenticated" else None
-                st.session_state.disclaimer_accepted = False
-                st.session_state.clear_auth_cookie   = True
-                st.session_state._restore_attempted  = True
+                # Clear everything, so the next person on this device sees nothing of yours
+                st.session_state.clear()
+                st.session_state.clear_auth_cookie  = True
+                st.session_state._restore_attempted = True
                 st.rerun()
 
-    # ── Nav strip — segmented control ────────────────────────────────────────
-    page_labels = [label for label, _ in pages]
-    page_keys   = [key   for _, key   in pages]
-    # None when on an account page (Profile / Guide / Feedback) — nothing highlighted
-    current_label = next(
-        (label for label, key in pages if key == st.session_state.current_page),
-        None,
-    )
-    # Key changes with current page so control always reflects programmatic nav changes
-    selected = st.segmented_control(
-        "nav", page_labels,
-        default=current_label,
-        key=f"_nav_{st.session_state.current_page}",
-        label_visibility="collapsed",
-    )
-    if selected and selected != current_label:
-        st.session_state.current_page = page_keys[page_labels.index(selected)]
+    # ── Navigation: sections, then pages inside the open section ─────────────
+    page = st.session_state.current_page
+
+    def _go(key):
+        st.session_state.current_page = key
         st.session_state.lib_focus = None
         st.rerun()
+
+    # None on an account page (Profile / Guide / Feedback): nothing highlighted
+    section = next((name for name, pages in sections if page in [k for _, k in pages]), None)
+    last = st.session_state.setdefault("_last_in_section", {})     # reopen a section where you left it
+    if section:
+        last[section] = page
+
+    # Keys change with the page, so the highlight follows jumps made by buttons
+    picked = st.segmented_control("Sections", [name for name, _ in sections], default=section,
+                                  key=f"_nav_{page}", label_visibility="collapsed")
+    if picked and picked != section:
+        _go(last.get(picked) or dict(sections)[picked][0][1])
+
+    pages = dict(sections).get(section) or []
+    if len(pages) > 1:
+        label = next(lbl for lbl, k in pages if k == page)
+        sub = st.segmented_control("Pages", [lbl for lbl, _ in pages], default=label,
+                                   key=f"_subnav_{page}", label_visibility="collapsed")
+        if sub and sub != label:
+            _go(dict(pages)[sub])
 
     # ── Profile missing banner ────────────────────────────────────────────────
     if st.session_state.user_role is None:
@@ -805,7 +797,7 @@ def page_home():
         ac = get_aircraft(ac_key)
         if ac:
             tail_str = f" — {ac_tail}" if ac_tail else ""
-            st.caption(f"✈  {ac['display']}{tail_str}")
+            st.caption(f"{ac['display']}{tail_str}")
 
     st.divider()
 
@@ -852,6 +844,9 @@ def page_home():
         pass
 
     st.divider()
+    if _favorites():
+        _render_favorite_buttons("home")
+        st.divider()
 
     # ── Two-column: recent flights + training priorities ───────────────────────
     col_left, col_right = st.columns([3, 2])
@@ -911,17 +906,17 @@ def page_home():
     st.subheader("Quick Actions")
     qa1, qa2, qa3 = st.columns(3)
     with qa1:
-        if st.button("📋  New Pre-Flight Brief", use_container_width=True, type="primary",
+        if st.button("New Pre-Flight Brief", use_container_width=True, type="primary",
                      key="dash_goto_brief"):
             st.session_state.current_page = "preflight"
             st.rerun()
     with qa2:
-        if st.button("📝  Log a Past Flight", use_container_width=True,
+        if st.button("Log a Past Flight", use_container_width=True,
                      key="dash_goto_log2"):
             st.session_state.current_page = "logbook"
             st.rerun()
     with qa3:
-        if st.button("👤  Profile / Aircraft", use_container_width=True,
+        if st.button("Profile / Aircraft", use_container_width=True,
                      key="dash_goto_profile"):
             st.session_state.current_page = "profile"
             st.rerun()
@@ -1122,7 +1117,7 @@ def _render_brief_snapshot(flight):
     if hazards:
         st.markdown("**Hazards at brief time:**")
         for h in hazards[:5]:
-            st.caption(f"⚠ {h}")
+            st.caption(f"- {h}")
 
 
 def _render_brief(brief, skill_warnings, comms_o, comms_d, aircraft_key=None, tail_number=None):
@@ -1810,7 +1805,7 @@ def page_logbook():
         if f.get("remarks"):
             st.caption(f["remarks"])
         if f.get("weather_snap") or f.get("route_snap"):
-            with st.expander("📋 Brief Snapshot"):
+            with st.expander("Brief Snapshot"):
                 _render_brief_snapshot(f)
 
 
@@ -1995,7 +1990,7 @@ def _acs_html_table(flights, by_flt, latest, task_ids, editing_fid=None):
         route      = f"{f['origin']}→{f['destination']}"
         is_edit    = (f["id"] == editing_fid)
         border     = "border-bottom:3px solid #3b82f6;" if is_edit else ""
-        edit_badge = "<br><span style='font-size:9px;color:#93c5fd;'>✏ editing</span>" if is_edit else ""
+        edit_badge = "<br><span style='font-size:9px;color:#93c5fd;'>editing</span>" if is_edit else ""
         html += (
             f"<th style='background:#1e293b;color:white;padding:6px 8px;"
             f"text-align:center;min-width:70px;{border}'>"
@@ -2097,7 +2092,7 @@ def page_skills():
         route    = f"{flt['origin']}→{flt['destination']}"
         is_active = (editing_fid == fid)
         with btn_cols[i % 5]:
-            label = f"{'✏ ' if is_active else ''}{date_str} {route}"
+            label = f"{'Editing: ' if is_active else ''}{date_str} {route}"
             if st.button(label, key=f"acs_edit_btn_{fid}",
                          type="primary" if is_active else "secondary",
                          use_container_width=True):
@@ -2117,7 +2112,7 @@ def page_skills():
             flt_label = f"{date_str} — {edit_flt['origin']}→{edit_flt['destination']}"
 
             st.divider()
-            st.markdown(f"**✏ Editing: {flt_label}**")
+            st.markdown(f"**Editing: {flt_label}**")
             st.caption("Set G = Met standard, Y = Needs work, R = Below standard, blank = not practiced. Click Save when done.")
 
             # Build the ratings dataframe
@@ -2158,7 +2153,7 @@ def page_skills():
 
             c1, c2, _ = st.columns([1, 1, 5])
             with c1:
-                if st.button("💾 Save Ratings", type="primary", key="acs_inline_save"):
+                if st.button("Save Ratings", type="primary", key="acs_inline_save"):
                     task_id_list = list(ACS_TASKS.keys())
                     to_save = {}
                     for i, tid in enumerate(task_id_list):
@@ -2292,7 +2287,7 @@ def page_skills():
 
                 # Find discrepancies between self and instructor
                 discrepancies = []
-                RATING_LBL = {3: "🟢 Proficient", 2: "🟡 Progressing", 1: "🔴 Needs Work"}
+                RATING_LBL = {3: ":green[**Proficient**]", 2: ":orange[**Progressing**]", 1: ":red[**Needs Work**]"}
                 for tid, instr_r in instr_by_task.items():
                     student_r = latest.get(tid)
                     if student_r is not None and student_r != instr_r:
@@ -2593,7 +2588,7 @@ def page_instructor():
     student_ratings = {r["acs_task_id"]: r["proficiency"] for r in skill_rows}
 
     # ── Build dual-column ACS matrix ─────────────────────────────────────────
-    RATING_ICON = {3: "🟢", 2: "🟡", 1: "🔴", None: "—"}
+    RATING_ICON = {3: ":green[**Proficient**]", 2: ":orange[**Progressing**]", 1: ":red[**Needs work**]", None: "—"}
     RATING_LABEL_SHORT = {3: "3 Proficient", 2: "2 Progressing", 1: "1 Needs Work"}
 
     st.subheader(f"ACS Skills — {chosen_flight_label}")
@@ -2652,14 +2647,25 @@ def page_instructor():
 def page_tools():
     st.header("Tools")
 
+    # ── Printable forms ───────────────────────────────────────────────────────
+    st.subheader("Printable Forms")
+    st.caption("Blank forms to fill in by hand, as you will for your cross-countries and checkride. "
+               "For a nav log with the numbers already worked out, run a Pre-Flight Brief.")
+    f1, f2, _ = st.columns(3)
+    f1.download_button("Blank Nav Log (PDF)", blank_navlog_pdf(), "rho_nav_log.pdf", "application/pdf",
+                       key="dl_blank_navlog", use_container_width=True)
+    f2.download_button("Preflight Worksheet (PDF)", preflight_worksheet_pdf(), "rho_preflight_worksheet.pdf",
+                       "application/pdf", key="dl_preflight_ws", use_container_width=True)
+    st.divider()
+
     # ── Density Altitude Calculator ───────────────────────────────────────────
     st.subheader("Density Altitude")
     st.caption("Performance calculations use density altitude, not pressure altitude. High DA = reduced climb rate, longer takeoff roll, reduced engine power.")
 
     da_c1, da_c2, da_c3 = st.columns(3)
     with da_c1:
-        pa_ft = st.number_input("Pressure Altitude (ft)", min_value=0, max_value=20000,
-                                value=0, step=100, key="da_pa")
+        elev_ft = st.number_input("Field Elevation (ft)", min_value=-300, max_value=15000,
+                                  value=0, step=100, key="da_elev")
     with da_c2:
         oat_c = st.number_input("Outside Air Temp (°C)", min_value=-40, max_value=50,
                                 value=15, step=1, key="da_oat")
@@ -2669,14 +2675,13 @@ def page_tools():
                                        format="%.2f", key="da_alt")
 
     # Pressure altitude from altimeter setting
-    # PA = field elevation + (29.92 - altimeter) * 1000
-    # If user enters PA directly (e.g. from altimeter set to 29.92), use as is
+    pa_ft = elev_ft + (29.92 - altimeter_in) * 1000
     # ISA temperature at PA
     isa_temp_c = 15.0 - (pa_ft / 1000.0) * 1.98
     temp_dev   = oat_c - isa_temp_c
 
     # ICAO density altitude formula: DA = PA + 118.8 * (OAT - ISA)
-    density_alt = int(pa_ft + 118.8 * temp_dev)
+    density_alt = int(round(pa_ft + 118.8 * temp_dev))
 
     da_color = (
         "green"  if density_alt < 2000 else
@@ -2688,7 +2693,7 @@ def page_tools():
         f"<span style='font-size:0.9rem;color:#475569;'>Density Altitude</span><br/>"
         f"<span style='font-size:2rem;font-weight:800;color:{da_color};'>{density_alt:,} ft</span>"
         f"&nbsp;&nbsp;<span style='font-size:0.85rem;color:#6b7280;'>"
-        f"ISA at PA: {isa_temp_c:.1f}°C &nbsp;|&nbsp; "
+        f"Pressure altitude: {pa_ft:,.0f} ft &nbsp;|&nbsp; Standard temperature: {isa_temp_c:.1f}°C &nbsp;|&nbsp; "
         f"Temp deviation: {temp_dev:+.1f}°C from ISA</span>"
         f"</div>",
         unsafe_allow_html=True,
@@ -3034,7 +3039,7 @@ def page_feedback():
                     for item in items:
                         date   = (item.get("created_at") or "")[:10]
                         rating = item.get("rating")
-                        stars  = ("★" * rating + "☆" * (5 - rating)) if rating else "no rating"
+                        stars  = f"{rating} out of 5" if rating else "no rating"
                         st.markdown(
                             f"<div style='padding:8px 0;border-bottom:1px solid #e2e8f0;'>"
                             f"<span style='font-size:11px;color:#94a3b8;'>{date}</span>"
@@ -3064,7 +3069,7 @@ def page_guide():
         ("02", "Run a Pre-Flight Brief",
          "The core of Rho. Pulls live weather, airspace, and comms data for your specific route "
          "so you can make an informed go/no-go decision before you leave the ground.",
-         "Go to **Pre-Flight Brief**, select origin and destination airports by state, set your "
+         "Go to **Fly > Pre-Flight Brief**, select origin and destination airports by state, set your "
          "planned cruise altitude, and choose your aircraft for the flight. "
          "Hit **Generate Brief** to pull live METAR and TAF weather, active SIGMETs and G-AIRMETs, "
          "airspace along your route with penetration warnings, runway and crosswind analysis, "
@@ -3082,7 +3087,7 @@ def page_guide():
         ("04", "Complete Your Flight Log",
          "Captures the actual flight for your logbook and builds toward your Part 61.109 "
          "aeronautical experience requirements.",
-         "After landing, go to **Flight Log**, find your active flight, and open the debrief form. "
+         "After landing, go to **Fly > Flight Log**, find your active flight, and open the debrief form. "
          "Log actual flight time, conditions (day/night, hood, cross-country), takeoffs and landings, "
          "and any notes. Rho updates your running Part 61.109 hour totals automatically."),
 
@@ -3090,8 +3095,8 @@ def page_guide():
          "Tracks training progress task by task so you and your instructor can see where you are "
          "ready and where you still need work.",
          "After each flight, rate yourself on the ACS tasks you practiced — Normal Takeoff, "
-         "Steep Turns, Short-Field Landing, and so on — using a 1–4 proficiency scale. "
-         "The **ACS Skills** matrix shows every task across every flight as a color-coded grid. "
+         "Steep Turns, Short-Field Landing, and so on — using a 1–3 proficiency scale. "
+         "Open **Progress** to see the matrix: it shows every task across every flight as a color-coded grid. "
          "Your instructor can also leave independent ratings per flight via a connected instructor account, "
          "and Rho flags any gaps between your self-ratings and theirs."),
     ]
@@ -3119,19 +3124,24 @@ def page_guide():
     with c2:
         st.markdown("**Nav Log PDF**")
         st.markdown("True and magnetic course, wind correction, ground speed, ETE, and fuel planning "
-                    "for each leg, with blank ETA/ATA columns to fill in flight.")
+                    "for each leg, with blank ETA/ATA columns to fill in flight. Blank forms to fill in by hand "
+                    "are in Fly > Tools.")
 
     c3, c4 = st.columns(2)
     with c3:
         st.markdown("**Procedures**")
-        st.markdown("Punchy step-by-step flows for checkride maneuvers — slow flight, stalls, steep turns, "
-                    "ground reference, pattern practice, emergency landing and descent, spin awareness — "
-                    "with ACS standards, V-speeds, and typical power/flap numbers for your aircraft.")
+        st.markdown("Step-by-step flows for maneuvers, the pattern and emergencies, with diagrams, ACS standards, "
+                    "V-speeds, and typical power/flap numbers for your aircraft. Add the ones you use most to your "
+                    "favorites and they stay at the top here and on Home.")
     with c4:
         st.markdown("**Techniques**")
-        st.markdown("Crosswind and gusty-wind landings, short- and soft-field operations, slips, go-arounds, "
-                    "pattern entry, wake turbulence, density altitude, VFR-into-IMC, and lost procedures. "
+        st.markdown("Landings in every condition, airport signs and markings, airspace, radio calls, navigation, weather, "
+                    "paperwork, aerodynamics and aeromedical, as short cards. "
                     "Your brief recommends the ones today's conditions call for.")
+
+    st.markdown("**My Files**")
+    st.markdown("Your own notes, checklists and documents. Add your airplane's full checklist and tick through it "
+                "section by section. Other Rho users can't open what you put here.")
 
     st.divider()
     st.markdown("**A few things worth knowing**")
@@ -3139,7 +3149,8 @@ def page_guide():
         "Airport dropdowns load by US state — select a state first, then pick your airport from the list. "
         "Aircraft type is selected per flight at brief time, not fixed to your profile, since many students "
         "train in multiple aircraft. "
-        "Profile, this Guide, and Feedback are in the Account menu at the top right. "
+        "The menu has five sections: Home, Fly (brief, flight log, tools), Train (procedures, techniques, references), "
+        "Progress (ACS skills), and My Files. Profile, this Guide, and Feedback are in the Account menu at the top right. "
         "Instructors connect to student accounts via an invite link generated in the Profile page. "
         "All weather data — METAR, TAF, SIGMET, winds aloft — is fetched live each time you generate a brief."
     )
@@ -3164,12 +3175,102 @@ def _training_aircraft(key_suffix):
     return get_aircraft(AIRCRAFT_OPTIONS[sel]) if sel != "(none)" else None
 
 
+def _render_visuals(item, ac):
+    for name in item.get("visual") or []:
+        svg = get_visual(name, ac)
+        if svg:
+            src = base64.b64encode(svg.encode("utf-8")).decode("ascii")
+            st.markdown(f"<div class='rho-fig'><img alt='{item['title']} diagram' "
+                        f"src='data:image/svg+xml;base64,{src}'></div>", unsafe_allow_html=True)
+
+
+def _md_table(head, rows):
+    return "\n".join(["| " + " | ".join(h or " " for h in head) + " |", "|" + " --- |" * len(head)]
+                     + ["| " + " | ".join(row) + " |" for row in rows])
+
+
+def _render_card_item(item, ac, focus_reason=None):
+    """Reference card: diagram, tables, then short sections."""
+    f = lambda t: training_fill(t, ac)
+    if focus_reason:
+        st.info(f"**For your flight:** {focus_reason}")
+    st.markdown(f"*{f(item['summary'])}*")
+    _render_visuals(item, ac)
+    if item.get("vspeeds"):
+        if ac:
+            names = [("vr", "Vr", "Rotate"), ("vx", "Vx", "Best angle of climb"), ("vy", "Vy", "Best rate of climb"), ("vg", "Vg", "Best glide"),
+                     ("vs0", "Vs0", "Stall, landing flaps"), ("vs1", "Vs1", "Stall, clean"), ("va", "Va", "Maneuvering, at max weight"),
+                     ("vfe", "Vfe", "Max with full flaps"), ("vno", "Vno", "Max structural cruise"), ("vne", "Vne", "Never exceed")]
+            st.markdown(_md_table([ac["display"], "Meaning", "Knots"], [[v, d, str(ac[k])] for k, v, d in names if ac.get(k)]))
+            st.caption("Typical published speeds. The POH in your airplane wins: years and models differ.")
+        else:
+            st.info("Pick your airplane at the top of this page to see its speeds.")
+    for tb in item.get("tables") or []:
+        if tb.get("title"):
+            st.markdown(f"**{tb['title']}**")
+        st.markdown(_md_table(tb["head"], tb["rows"]))
+    secs = item.get("sections") or []
+    if len(secs) > 1:
+        cols = st.columns(2)
+        half = sum(len(b) + 2 for _, b in secs) / 2.0
+        used = 0
+        for head, bullets in secs:
+            with cols[0 if used < half else 1]:
+                st.markdown(f"**{head}**")
+                st.markdown("\n".join(f"- {f(x)}" for x in bullets))
+            used += len(bullets) + 2
+    else:
+        for head, bullets in secs:
+            st.markdown(f"**{head}**")
+            st.markdown("\n".join(f"- {f(x)}" for x in bullets))
+    acs = f"ACS {item['acs']}  ·  " if item.get("acs") else ""
+    st.caption(f"{acs}{item['source']}  ·  Training reference only. Your POH and CFI govern.")
+
+
+# ── Favorites ─────────────────────────────────────────────────────────────────
+
+def _favorites():
+    """This account's short list (loaded once per session)."""
+    if st.session_state.get("favorites") is None:
+        try:
+            favs = get_favorites()
+        except Exception:
+            favs = []
+        st.session_state.favorites = [k for k in favs if k in TRAINING_ITEMS]
+    return st.session_state.favorites
+
+
+def _toggle_favorite(key):
+    favs = list(_favorites())
+    new = [k for k in favs if k != key] if key in favs else favs + [key]
+    try:
+        save_favorites(new)
+        st.session_state.favorites = new
+        st.session_state.fav_error = None
+    except Exception as e:
+        st.session_state.fav_error = f"Your favorites didn't save: {e}"
+
+
+def _render_favorite_buttons(where):
+    """One-tap buttons that open each favorite."""
+    favs = _favorites()
+    if not favs:
+        return
+    st.markdown("**Favorites**")
+    for i in range(0, len(favs), 3):
+        cols = st.columns(3)
+        for col, key in zip(cols, favs[i:i + 3]):
+            col.button(TRAINING_ITEMS[key]["title"].split(" (")[0], key=f"fav_{where}_{key}",
+                       use_container_width=True, on_click=_open_training, args=(key,))
+
+
 def _render_procedure_item(item, ac, focus_reason=None):
     """Compact layout: numbered steps up front (punchy checklist style)."""
     f = lambda t: training_fill(t, ac)
     if focus_reason:
         st.info(f"**For your flight:** {focus_reason}")
     st.markdown(f"*{f(item['summary'])}*")
+    _render_visuals(item, ac)
     c1, c2 = st.columns([3, 2])
     with c1:
         n = 1
@@ -3185,7 +3286,7 @@ def _render_procedure_item(item, ac, focus_reason=None):
             st.markdown("\n".join(f"{i}. {f(x)}" for i, x in enumerate(item["recovery"], 1)))
     with c2:
         with st.container(border=True):
-            st.markdown("**ACS standards**")
+            st.markdown("**ACS standards**" if item.get("acs") else "**Standards**")
             st.markdown("\n".join(f"- {f(x)}" for x in item.get("standards") or []))
         if item.get("watch"):
             with st.container(border=True):
@@ -3201,6 +3302,8 @@ def _render_procedure_item(item, ac, focus_reason=None):
 def _render_training_item(item, ac, focus_reason=None):
     if item.get("kind") == "vfr_mins":
         return _render_vfr_mins_reference(item, focus_reason)
+    if item.get("sections") or item.get("tables"):
+        return _render_card_item(item, ac, focus_reason)
     if "why" not in item:
         return _render_procedure_item(item, ac, focus_reason)
     f = lambda t: training_fill(t, ac)
@@ -3208,6 +3311,7 @@ def _render_training_item(item, ac, focus_reason=None):
         st.info(f"**For your flight:** {focus_reason}")
     st.markdown(f"*{f(item['summary'])}*")
     st.markdown(f"**Why it matters** — {f(item['why'])}")
+    _render_visuals(item, ac)
 
     c1, c2 = st.columns([3, 2])
     with c1:
@@ -3240,29 +3344,41 @@ def _render_library(title, intro, items, key_suffix):
 
     focus = st.session_state.get("lib_focus") or {}
     focus_key = focus.get("key")
-    # Focused item first
-    ordered = sorted(items, key=lambda i: 0 if i["key"] == focus_key else 1)
-    shown = 0
-    for item in ordered:
-        hay = training_all_text(item).lower()
-        if q and q not in hay:
+    favs = _favorites()
+    if st.session_state.get("fav_error"):
+        st.error(st.session_state.fav_error)
+
+    hits = [i for i in items if not q or q in training_all_text(i).lower()]
+    by_key = {i["key"]: i for i in hits}
+    groups = []
+    if focus_key in by_key:
+        groups.append((None, [by_key[focus_key]]))
+    groups.append(("Favorites", [by_key[k] for k in favs if k in by_key and k != focus_key]))
+    done = set(favs) | {focus_key}
+    for cat in dict.fromkeys(i["cat"] for i in items):
+        groups.append((cat, [i for i in hits if i["cat"] == cat and i["key"] not in done]))
+
+    for name, group in groups:
+        if not group:
             continue
-        shown += 1
-        is_focus = item["key"] == focus_key
-        label = f"{item['title']}" + (f"  ·  ACS {item['acs']}" if item.get("acs") else "")
-        if is_focus:
-            label = "▶ " + label
-        with st.expander(label, expanded=is_focus):
-            _render_training_item(item, ac, focus.get("reason") if is_focus else None)
-    if not shown:
+        if name:
+            st.markdown(f"#### {name}")
+        for item in group:
+            is_focus = item["key"] == focus_key
+            label = f"{item['title']}" + (f"  ·  ACS {item['acs']}" if item.get("acs") else "")
+            with st.expander(label, expanded=is_focus or (bool(q) and len(hits) == 1)):
+                _render_training_item(item, ac, focus.get("reason") if is_focus else None)
+                st.button("Remove from favorites" if item["key"] in favs else "Add to favorites",
+                          key=f"favtog_{item['key']}", on_click=_toggle_favorite, args=(item["key"],))
+    if not hits:
         st.caption("Nothing matches that search.")
 
 
 def page_procedures():
     _render_library(
         "Procedures",
-        "Step-by-step guides for the maneuvers on your Private Pilot checkride — with the ACS "
-        "standards you'll be graded on. Review before a lesson; brief it with your CFI.",
+        "Flows, maneuvers, the pattern and emergencies, step by step, with diagrams and the ACS standards "
+        "you'll be graded on. Add the ones you use most to your favorites.",
         PROCEDURES, "proc",
     )
 
@@ -3270,12 +3386,26 @@ def page_procedures():
 def page_techniques():
     _render_library(
         "Techniques",
-        "Takeoff, landing, and situational techniques — crosswinds, short and soft fields, go-arounds, "
-        "pattern entries, and what to do if things go wrong. Your pre-flight brief links here when "
+        "How to handle the conditions, and the ground knowledge behind them: landings, airports, airspace, radio, "
+        "weather, paperwork, aerodynamics and decisions. Your pre-flight brief links here when "
         "today's conditions call for one.",
         TECHNIQUES, "tech",
     )
 
+
+
+def page_references():
+    st.header("References")
+    st.caption("The websites pilots use most. They open in a new tab. Rho doesn't run these sites, "
+               "so check dates and official sources before you rely on them.")
+    for group, links in REFERENCE_LINKS:
+        st.markdown(f"#### {group}")
+        rows = "".join(
+            f"<div style='padding:9px 2px;border-bottom:1px solid #dbe2ea;'>"
+            f"<a href='{url}' target='_blank' rel='noopener noreferrer' style='font-weight:700;color:#1d4ed8;'>{name}</a>"
+            f"<div style='font-size:0.86rem;color:#475569;'>{what}</div></div>"
+            for name, url, what in links)
+        st.markdown(rows, unsafe_allow_html=True)
 
 
 def _vfr_mins_table_html(highlight=None):
@@ -3316,7 +3446,7 @@ def _render_brief_vfr_mins(brief):
         return
     rows = vm.get("rows") or []
     problem = any(r.get("status") != "OK" for r in rows)
-    title = "VFR Weather Minimums — today's check" + ("  ⚠" if problem else "  ✓")
+    title = "VFR Weather Minimums — today's check" + (" — needs a look" if problem else " — meets minimums")
     with st.expander(title, expanded=problem):
         stat_style = {"OK": ("#dcfce7", "#166534", "MEETS"), "TIGHT": ("#fef3c7", "#92400e", "TIGHT"),
                       "BELOW": ("#fee2e2", "#991b1b", "BELOW")}
@@ -3416,16 +3546,8 @@ def main():
             pass
 
     if not st.session_state.authenticated:
-        if st.session_state.get("ms_guest"):
-            show_guest_middle_seat()
-            return
         show_auth(cookie_manager)
         return
-
-    # Middle Seat challenge link (?ms=CODE) — open the game tab after sign-in
-    if st.query_params.get("ms") and not st.session_state.get("_ms_link_seen"):
-        st.session_state._ms_link_seen = True
-        st.session_state.current_page = "middle_seat"
 
     if not st.session_state.disclaimer_accepted:
         show_disclaimer()
@@ -3455,8 +3577,10 @@ def main():
         page_procedures()
     elif page == "techniques":
         page_techniques()
-    elif page == "middle_seat":
-        page_middle_seat()
+    elif page == "references":
+        page_references()
+    elif page == "my_files":
+        page_my_files()
 
 
 if __name__ == "__main__":
