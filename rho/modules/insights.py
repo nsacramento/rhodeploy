@@ -9,7 +9,10 @@ Go/no-go thresholds (VFR student pilot defaults):
 """
 
 import math
-from rho.modules.weather import get_weather_brief, get_winds_aloft_for_state
+from datetime import datetime, timezone
+
+from shapely.geometry import LineString, Point, Polygon
+from rho.modules.weather import get_weather_brief
 from rho.modules.airport import get_airport_full
 from rho.modules.routing import get_airspace_near, generate_routes
 from rho.modules.tfr import get_tfrs_near_route
@@ -17,6 +20,15 @@ from rho.modules.tfr import get_tfrs_near_route
 # ── Thresholds ────────────────────────────────────────────────────────────────
 MAX_WIND_KT = 15    # student pilot comfort threshold
 MAX_XWIND_KT = 10   # crosswind caution threshold
+_TFR_CLOSE_NM = 3   # a TFR this close counts as on the route
+
+# G-AIRMET hazard codes a VFR pilot down low cares about. Left out on purpose:
+# TURB-HI (above 18,000 ft) and the freezing-level lines.
+_GAIRMET = {
+    "IFR": "low ceilings or visibility (IFR)", "MT_OBSC": "mountains obscured",
+    "ICE": "icing", "TURB": "turbulence", "TURB-LO": "turbulence, low altitude",
+    "SFC_WND": "surface winds over 30 kt", "LLWS": "low-level wind shear",
+}
 
 
 def get_preflight_brief(origin_icao, dest_icao, cruise_alt_ft=3500):
@@ -49,15 +61,16 @@ def get_preflight_brief(origin_icao, dest_icao, cruise_alt_ft=3500):
     except Exception:
         dest_apt = None
 
-    # ── Winds aloft ───────────────────────────────────────────────────────────
-    winds_aloft = None
-    origin_state = (origin_apt.get("state") or "") if origin_apt else ""
-    if origin_state:
-        try:
-            winds_aloft = get_winds_aloft_for_state(
-                origin_state, lat=origin_apt.get("lat"), lon=origin_apt.get("lon"))
-        except Exception:
-            winds_aloft = None
+    # What Rho tried to check but couldn't: [(product, where)]
+    unchecked = []
+    for wx, icao in ((origin_wx, origin_icao), (dest_wx, dest_icao)):
+        for name in wx.get("unavailable") or []:
+            where = "Route" if name in ("SIGMETs", "G-AIRMETs") else icao
+            if (name, where) not in unchecked:
+                unchecked.append((name, where))
+    for apt, icao in ((origin_apt, origin_icao), (dest_apt, dest_icao)):
+        if not apt and ("Airport data", icao) not in unchecked:
+            unchecked.append(("Airport data", icao))
 
     # ── Routing ───────────────────────────────────────────────────────────────
     route = None
@@ -70,13 +83,19 @@ def get_preflight_brief(origin_icao, dest_icao, cruise_alt_ft=3500):
         d_lon = dest_apt.get("lon")
         if all(v is not None for v in [o_lat, o_lon, d_lat, d_lon]):
             # Expand radius to 60 nm so destination airspace is reliably included
-            airspaces = get_airspace_near(o_lat, o_lon, radius_nm=60)
+            try:
+                airspaces = get_airspace_near(o_lat, o_lon, radius_nm=60)
+            except Exception:
+                airspaces = None
             route = generate_routes(o_lat, o_lon, d_lat, d_lon, airspaces,
                                     cruise_alt_ft=cruise_alt_ft)
             for p in route["direct"].get("airspace_penetrations", []):
                 airspace_warnings.append(
                     f"Route penetrates Class {p['class']}: {p['name']} ({p['lower']}–{p['upper']})"
                 )
+
+    if airspaces is None:
+        unchecked.append(("Airspace", "Route"))
 
     # ── Weather assessments ───────────────────────────────────────────────────
     origin_assess = _assess_wx(origin_wx, origin_apt)
@@ -100,32 +119,32 @@ def get_preflight_brief(origin_icao, dest_icao, cruise_alt_ft=3500):
             active_sigmets.append(s)
             hazards.append(f"SIGMET active: {s.get('hazard')} — see SIGMET section below")
 
-    # G-AIRMETs — same geo filter, only flag meaningful hazards
+    # G-AIRMETs — same geo filter; one line per hazard (each comes in several time steps)
+    seen = set()
     for g in (origin_wx.get("gairmets") or []):
-        if g.get("hazard") in ("ICE", "TURB", "IFR"):
-            if _near_route(g.get("area_coords") or [], o_lat_ref, o_lon_ref, d_lat_ref, d_lon_ref):
-                hazards.append(
-                    f"G-AIRMET {(g.get('product') or '').upper()}: "
-                    f"{g.get('hazard')} due to {g.get('due_to') or 'unknown'}"
-                )
+        label = _GAIRMET.get(str(g.get("hazard") or "").upper())
+        if not label or label in seen:
+            continue
+        if _near_route(g.get("area_coords") or [], o_lat_ref, o_lon_ref, d_lat_ref, d_lon_ref):
+            seen.add(label)
+            cause = f" ({g['due_to']})" if g.get("due_to") else ""
+            hazards.append(f"G-AIRMET {str(g.get('product') or '').title()}: {label}{cause}. "
+                           "Check the time and altitude on aviationweather.gov.")
 
-    # TFRs — fetch active TFRs along the route corridor (30 nm pad)
+    # TFRs — active areas within 30 nm of the route
     active_tfrs = []
     if all(v is not None for v in [o_lat_ref, o_lon_ref, d_lat_ref, d_lon_ref]):
         try:
-            active_tfrs = get_tfrs_near_route(
-                o_lat_ref, o_lon_ref,
-                d_lat_ref, d_lon_ref,
-                flight_rules="VFR",
-                pad_nm=30,
-            )
-        except Exception:
-            active_tfrs = []
+            active_tfrs = get_tfrs_near_route(o_lat_ref, o_lon_ref, d_lat_ref, d_lon_ref, pad_nm=30)
+        except Exception as e:
+            print(f"[Rho] TFRs unavailable: {e}")
+            unchecked.append(("TFRs", "Route"))
+    else:
+        unchecked.append(("TFRs", "Route"))
     for tfr in active_tfrs:
-        hazards.append(
-            f"TFR {tfr['notam_id']} within 30 nm of route — "
-            f"{tfr['tfr_type']}, SFC–{tfr['alt_ceil']}, radius {tfr['radius_nm']:.0f} nm"
-        )
+        where = "on your route" if tfr["distance_nm"] <= _TFR_CLOSE_NM else f"{tfr['distance_nm']:.0f} nm from your route"
+        hazards.append(f"TFR {tfr['notam_id']} {where}: {tfr['place']} ({tfr['tfr_type']}). "
+                       "Look up its altitudes and times at tfr.faa.gov.")
 
     # ── Go/no-go ──────────────────────────────────────────────────────────────
     # ── VFR weather minimums by airspace (91.155) ─────────────────────────────
@@ -145,9 +164,13 @@ def get_preflight_brief(origin_icao, dest_icao, cruise_alt_ft=3500):
     except Exception:
         vfr_factors, vfr_mins = [], None
 
+    if unchecked:
+        hazards.insert(0, "Rho could not check: " + ", ".join(
+            n if w == "Route" else f"{n} at {w}" for n, w in unchecked) + ". Get these from an official source.")
+
     recommendation, reason, factors = _go_nogo(
         origin_assess, dest_assess, origin_icao, dest_icao,
-        sigmets=active_sigmets, tfrs=active_tfrs, extra_factors=vfr_factors,
+        sigmets=active_sigmets, tfrs=active_tfrs, extra_factors=vfr_factors, unchecked=unchecked,
     )
 
     # ── Summary ───────────────────────────────────────────────────────────────
@@ -158,6 +181,7 @@ def get_preflight_brief(origin_icao, dest_icao, cruise_alt_ft=3500):
     )
 
     return {
+        "generated_utc":  datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "origin_icao":    origin_icao,
         "dest_icao":      dest_icao,
         "cruise_alt_ft":  cruise_alt_ft,
@@ -169,7 +193,8 @@ def get_preflight_brief(origin_icao, dest_icao, cruise_alt_ft=3500):
         "dest_assess":    dest_assess,
         "route":          route,
         "airspaces":      airspaces,   # full list for route map rendering
-        "winds_aloft":    winds_aloft, # { "3000": {dir, spd, temp_c, label}, ... }
+        "winds_aloft":    None,        # pilot types it in: { "3500": {dir, spd, temp_c, label} }
+        "unchecked":      unchecked,   # [(product, where)] Rho could not check
         "hazards":        hazards,
         "sigmets":        active_sigmets,
         "tfrs":           active_tfrs,
@@ -197,7 +222,9 @@ def _assess_wx(wx_brief, apt=None):
     wind_dir   = metar.get("wind_dir")
 
     if not category:
-        category = _derive_category(ceiling_ft, visibility)
+        # Nothing reported must never read as good weather
+        category = ("UNKNOWN" if ceiling_ft is None and visibility is None
+                    else _derive_category(ceiling_ft, visibility))
 
     # Best runway crosswind (run even with calm winds so runway always shows)
     crosswind_kt = None
@@ -351,31 +378,24 @@ def _best_runway_crosswind(runways, wind_dir, wind_kt):
     return (round(best_xw, 1) if best_xw is not None else None, best_rwy)
 
 
-def _near_route(area_coords, lat1, lon1, lat2, lon2, pad_deg=2.5):
+def _near_route(area_coords, lat1, lon1, lat2, lon2, pad_deg=0.8):
     """
-    Return True if any coord in area_coords falls within pad_deg of the
-    route bounding box. Filters out national wx products not near the flight.
+    Return True if the area is within pad_deg (0.8 degree, about 50 nm) of the route.
     Returns True if coords are unavailable (fail open — don't silently drop).
     """
     if not area_coords:
         return True   # no coords to check — include by default
     if any(v is None for v in [lat1, lon1, lat2, lon2]):
         return True   # no route reference — include by default
-    min_lat = min(lat1, lat2) - pad_deg
-    max_lat = max(lat1, lat2) + pad_deg
-    min_lon = min(lon1, lon2) - pad_deg
-    max_lon = max(lon1, lon2) + pad_deg
-    for coord in area_coords:
-        c_lat = coord.get("lat")
-        c_lon = coord.get("lon")
-        try:
-            c_lat = float(c_lat)
-            c_lon = float(c_lon)
-        except (TypeError, ValueError):
-            continue
-        if min_lat <= c_lat <= max_lat and min_lon <= c_lon <= max_lon:
-                return True
-    return False
+    try:
+        pts = [(float(c["lon"]), float(c["lat"])) for c in area_coords]
+        area = Polygon(pts).buffer(0) if len(pts) >= 3 else LineString(pts)
+        if area.is_empty:
+            area = LineString(pts)
+        route = Point(lon1, lat1) if (lat1, lon1) == (lat2, lon2) else LineString([(lon1, lat1), (lon2, lat2)])
+        return route.distance(area) <= pad_deg      # also true when the route is inside a large area
+    except Exception:
+        return True
 
 
 # ── Go/no-go ──────────────────────────────────────────────────────────────────
@@ -427,7 +447,7 @@ def _wx_factors(wx_string):
 
 
 def _go_nogo(origin_assess, dest_assess, origin_icao="Origin", dest_icao="Destination",
-             sigmets=None, tfrs=None, extra_factors=None):
+             sigmets=None, tfrs=None, extra_factors=None, unchecked=None):
     """
     Return (recommendation, reason, factors).
 
@@ -512,8 +532,18 @@ def _go_nogo(origin_assess, dest_assess, origin_icao="Origin", dest_icao="Destin
         add("CAUTION", "SIGMET", "Route", f"SIGMET: {sg.get('hazard') or 'active'}",
             f"SIGMET for {sg.get('hazard') or 'hazardous weather'} near the route — read the full text below.")
     for t in tfrs or []:
-        add("NOTE", "TFR", "Route", f"TFR {t.get('notam_id', '')}".strip(),
-            "Temporary flight restriction within 30 nm of the route — check the NOTAM before flight.")
+        close = t["distance_nm"] <= _TFR_CLOSE_NM
+        add("CAUTION" if close else "NOTE", "TFR", "Route",
+            f"TFR {t['notam_id']} " + ("on the route" if close else f"{t['distance_nm']:.0f} nm away"),
+            f"{t['place']} ({t['tfr_type']}). Look up its altitudes and times at tfr.faa.gov before flight.")
+    # Anything Rho failed to check caps the answer at CAUTION. Pilot reports are a bonus.
+    # A missing METAR is already covered above.
+    missing = [(n, w) for n, w in unchecked or [] if n not in ("METAR", "Pilot reports")]
+    if missing:
+        names = ", ".join(n if w == "Route" else f"{n} ({w})" for n, w in missing)
+        add("CAUTION", "Not checked", "Route", f"couldn't check {names}",
+            f"The source didn't answer, so Rho doesn't know: {names}. Try again in a few minutes, "
+            "or get them from aviationweather.gov, tfr.faa.gov or 1-800-WX-BRIEF.")
 
     factors.extend(extra_factors or [])
     factors.sort(key=lambda f: -_LEVEL_RANK[f["level"]])

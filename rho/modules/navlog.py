@@ -246,7 +246,7 @@ def generate_navlog(brief, aircraft=None, waypoints=None, flight_rules="VFR"):
     story.append(Spacer(1, 4))
 
     # ── Flight summary row ────────────────────────────────────────────────────
-    wd_str = f"{w_dir:03d}° / {w_spd} kt" if w_dir and w_spd else "N/A"
+    wd_str = f"{w_dir:03d}° / {w_spd} kt" if w_dir and w_spd else "None (GS = TAS)"
     alt_str = f"{cruise_alt:,} ft MSL"
     story.append(_kv_row(
         [

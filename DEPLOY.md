@@ -68,3 +68,14 @@ streamlit run app.py
 - `weather.py` — altimeter hPa → inHg fix
 - `routing.py` — altitude filtering + route ordering
 - `insights.py` — airspace radius + cruise_alt pass-through
+
+## 2026-12-29 update: guest mode, stay signed in, data sources
+- New files: `session_cookie.py`, `checklist_view.py`. No database changes. `extra-streamlit-components` is no longer used.
+- Data sources changed because their owners changed them: TFRs now come from the FAA map service (`tfr.py`), the route map uses the
+  USGS National Map (`map_utils.py`), and winds aloft are typed in by the pilot because the coded tables ended on 2026-11-03.
+- Rule: a source that fails must show as "couldn't check" and cap the go/no-go at CAUTION. Never show it as "none".
+- Sign-in: the browser holds a refresh token cookie. Supabase replaces it on every use, so only `auth.py` may refresh it.
+- `sources.py`: Data Sources page and the public check at `/?status=1`. Add every new source to both SOURCES and CHECKS.
+- Frequencies now come only from the FAA (`comms.py`): each 28-day file is fetched automatically, and `rho/modules/faa_freqs.json.gz`
+  is the copy used if that fails. This file exists only in `rho/modules/`. To refresh it: `python make_faa_freqs.py FRQ.csv`.
+- Games (Train > Games, no login): `cloud_builder.py`, `metar_game.py`, and their `_js.py` screens.

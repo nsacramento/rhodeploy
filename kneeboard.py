@@ -410,6 +410,8 @@ def _freq_rows(comms, role, atc):
     wx_lbl = c.get("wx_label") or "ATIS"
     appr = _first_approach(c)
     appr_name = (appr or {}).get("facility") or "Approach"
+    if appr and appr.get("sector"):
+        appr = {**appr, "freq": f"{appr['freq']}*"}      # one of several sectors
     rows = []
     if c.get("atis"):
         rows.append((wx_lbl, c["atis"]))
@@ -445,6 +447,8 @@ def _freq_rows(comms, role, atc):
                 rows.append(("CTAF", c["ctaf"]))
             if c.get("unicom") and c.get("unicom") != c.get("ctaf"):
                 rows.append(("UNICOM", c["unicom"]))
+    if appr and appr["freq"].endswith("*"):
+        rows.append(("* Sector", "varies: confirm"))
     if not rows:
         rows.append(("Freqs", "not found — check Chart Supplement"))
     return rows

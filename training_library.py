@@ -433,7 +433,7 @@ NEW_TECHNIQUES = [
                      ("4. Later", ["TAFs for when you arrive and when you come home", "Forecaster discussion: how sure are they?", "Cloud and visibility along the route"]), ("5. Winds aloft", ["Compare surface, 3,000 ft and your altitude. A big change means bumps or shear"]),
                      ("6. Decide", ["Go or no-go, then NOTAMs, weight and balance, runway, fuel and an alternate"]),
                      ("Three kinds of briefing", ["Standard: everything. Abbreviated: an update. Outlook: leaving in 6 hours or more", "Online at 1800wxbrief.com, or call 1-800-WX-BRIEF"]),
-                     ("Read winds aloft", ["2715+05: from 270° true at 15 kt, +5°C. 9900: light and variable", "Direction over 50: take away 50, add 100 kt. 7319 is 230° at 119 kt"]),
+                     ("Read winds aloft", ["The coded US tables ended in November 2026. Use the winds map in the GFA at aviationweather.gov","The code, if you still meet it: 2715+05: from 270° true at 15 kt, +5°C. 9900: light and variable", "Direction over 50: take away 50, add 100 kt. 7319 is 230° at 119 kt"]),
                      ("Read a NOTAM", ["!XYZ 12/045 XYZ RWY 18/36 CLSD 2612291400-2612292200", "Who issued it, month and number, where, what, then start and end: year, month, day, UTC time"])],
         "source": "AIM 5-1 and 7-1; Aviation Weather Handbook; Nic's ground school notes",
     },

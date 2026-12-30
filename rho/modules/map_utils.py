@@ -1,7 +1,7 @@
 """
 Rho — shared route map generator.
 
-Primary renderer: contextily tile basemap (CartoDB DarkMatter / Positron)
+Primary renderer: contextily tile basemap (USGS National Map)
                   + shapely airspace polygons + matplotlib overlays.
 Fallback:         plain matplotlib with colored background (no network needed).
 
@@ -76,8 +76,8 @@ def generate_route_map_png(
     cruise_alt_ft   : int — shown as a label in the map corner
     width_in        : figure width in inches
     height_in       : figure height in inches
-    dark            : True  → CartoDB DarkMatter tiles + dark chrome (screen)
-                      False → CartoDB Positron tiles + light chrome (PDF/print)
+    dark            : True  → dark frame (screen)
+                      False → light frame (PDF/print)
 
     Returns
     -------
@@ -118,8 +118,8 @@ def _render_tiled(o_lat, o_lon, d_lat, d_lon, origin_icao, dest_icao,
     ax.set_aspect("auto")
 
     # Tile basemap — added first so overlays render on top
-    source = (ctx.providers.CartoDB.DarkMatter
-               if dark else ctx.providers.CartoDB.Positron)
+    # USGS National Map: free, no key, US only (CartoDB began requiring a key in 2026)
+    source = ctx.providers.USGS.USTopo
     ctx.add_basemap(ax, crs="EPSG:4326", source=source,
                     reset_extent=False, attribution=False)
 

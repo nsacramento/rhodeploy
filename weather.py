@@ -9,40 +9,50 @@ Note: CONUS text AIRMETs were discontinued January 2025. G-AIRMETs replace them.
 """
 
 import time
-import re
-import math
+from concurrent.futures import ThreadPoolExecutor
+
 import requests
 from datetime import datetime, timezone
 
 _BASE = "https://aviationweather.gov/api/data"
 _HEADERS = {"User-Agent": "Rho/1.0 student-pilot-copilot"}
-_TIMEOUT = 20
+_TIMEOUT = 12
 _RETRIES = 2
+_CACHE_S = 120
+_cache = {}
 
 
 def _get(endpoint, params):
-    """Make a GET request with retry on timeout; returns parsed JSON or None."""
-    url = f"{_BASE}/{endpoint}"
-    full_params = {**params, "format": "json"}
+    """
+    GET one product; returns parsed JSON, or None when there is nothing to report (204).
+
+    A timeout, dropped connection or 429/5xx answer is retried once, then raised, so the
+    caller can say "couldn't check" instead of treating silence as good news.
+    Answers are reused for two minutes: both airports share the national products.
+    """
+    key = (endpoint, tuple(sorted(params.items())))
+    hit = _cache.get(key)
+    if hit and time.time() - hit[0] < _CACHE_S:
+        return hit[1]
     last_err = None
     for attempt in range(_RETRIES):
+        if attempt:
+            time.sleep(1)
         try:
-            resp = requests.get(
-                url,
-                params=full_params,
-                headers=_HEADERS,
-                timeout=_TIMEOUT,
-            )
-            if resp.status_code == 204:
-                return None
+            resp = requests.get(f"{_BASE}/{endpoint}", params={**params, "format": "json"},
+                                headers=_HEADERS, timeout=_TIMEOUT)
+            if resp.status_code == 429 or resp.status_code >= 500:
+                last_err = requests.exceptions.HTTPError(f"{resp.status_code} from {endpoint}", response=resp)
+                continue
             resp.raise_for_status()
-            return resp.json()
-        except requests.exceptions.Timeout as e:
+            data = None if resp.status_code == 204 else resp.json()
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
             last_err = e
-            if attempt < _RETRIES - 1:
-                time.sleep(1)
-        except requests.exceptions.RequestException:
-            raise
+            continue
+        if len(_cache) > 300:
+            _cache.clear()
+        _cache[key] = (time.time(), data)
+        return data
     raise last_err
 
 
@@ -81,7 +91,7 @@ def get_metar(icao):
         "raw": m.get("rawOb"),
         "temp_c": m.get("temp"),
         "dewpoint_c": m.get("dewp"),
-        "wind_dir": m.get("wdir"),
+        "wind_dir": _wind_dir(m.get("wdir")),       # None when variable
         "wind_kt": m.get("wspd"),
         "visibility": m.get("visib"),
         "altimeter": _hpa_to_inhg(m.get("altim")),
@@ -155,11 +165,11 @@ def get_pireps(icao, distance_nm=100):
         pireps.append({
             "raw": p.get("rawOb"),
             "aircraft_type": p.get("acType"),
-            "altitude_ft": p.get("altitude"),
-            "sky_cover": p.get("skyCondition"),
-            "turbulence": p.get("turbulenceType"),
-            "icing": p.get("icingType"),
-            "reported_utc": p.get("obsTime"),
+            "altitude_ft": _fl_to_ft(p.get("fltLvl")),
+            "sky_cover": p.get("clouds") or [],
+            "turbulence": p.get("tbInt1"),
+            "icing": p.get("icgInt1"),
+            "reported_utc": _epoch_to_iso(p.get("obsTime")),
             "lat": p.get("lat"),
             "lon": p.get("lon"),
         })
@@ -224,8 +234,8 @@ def get_gairmets(product="all"):
             "due_to": g.get("due_to"),
             "valid_utc": g.get("validTime"),
             "expire_utc": _epoch_to_iso(g.get("expireTime")),
-            "top_ft": int(top) * 100 if top and top.lstrip("-").isdigit() else top,
-            "base_ft": int(base) * 100 if base and base.lstrip("-").isdigit() else base,
+            "top_ft": int(top) * 100 if str(top).isdigit() else top,
+            "base_ft": int(base) * 100 if str(base).isdigit() else base,
             "area_coords": g.get("coords", []),
         })
 
@@ -233,202 +243,10 @@ def get_gairmets(product="all"):
 
 
 # ── Winds Aloft ──────────────────────────────────────────────────────────────
-
-# Approximate mapping: US state abbreviation → nearest winds-aloft station ID.
-# Winds aloft stations use 3-letter FAA IDs (not ICAO).
-_STATE_TO_WINDS_STATION = {
-    "FL": "TBW", "GA": "SAV", "SC": "CHS", "NC": "GSO", "VA": "RIC",
-    "MD": "DCA", "DE": "PHL", "NJ": "EWR", "NY": "ALB", "CT": "HFD",
-    "MA": "BOS", "RI": "PVD", "NH": "MHT", "VT": "BTV", "ME": "PWM",
-    "PA": "PIT", "OH": "CLE", "MI": "DTW", "IN": "IND", "IL": "ORD",
-    "WI": "MSN", "MN": "MSP", "IA": "DSM", "MO": "STL", "KY": "LEX",
-    "TN": "BNA", "AL": "BHM", "MS": "JAN", "AR": "LIT", "LA": "MSY",
-    "TX": "DFW", "OK": "OKC", "KS": "ICT", "NE": "OMA", "SD": "RAP",
-    "ND": "BIS", "MT": "BIL", "WY": "CPR", "CO": "DEN", "NM": "ABQ",
-    "AZ": "PHX", "UT": "SLC", "NV": "LAS", "CA": "LAX", "OR": "PDX",
-    "WA": "SEA", "ID": "BOI", "AK": "ANC", "HI": "HNL",
-    "WV": "CRW", "CT": "HFD",
-}
-
-
-def _fetch_fb_text(region="all", level="low", fcst="06"):
-    """
-    Fetch the FB (winds/temps aloft) TEXT product.
-    Only documented params: region, level, fcst. No 'format' (text only) and no
-    station filter — undocumented params return HTTP 400.
-    """
-    resp = requests.get(
-        f"{_BASE}/windtemp",
-        params={"region": region, "level": level, "fcst": fcst},
-        headers=_HEADERS, timeout=_TIMEOUT,
-    )
-    resp.raise_for_status()
-    return resp.text or ""
-
-
-def _parse_fb(text):
-    """
-    Parse an FB winds aloft text product into
-        { "TPA": {"3000": "0507", "6000": "0610+13", ...}, ... }
-    Columns are right-aligned to the end of each altitude in the 'FT' header line.
-    """
-    stations = {}
-    cols = None
-    for line in (text or "").splitlines():
-        if line.startswith("FT"):
-            cols = []
-            prev_end = 3   # first column starts after the 3-char station ID
-            for m in re.finditer(r"\d{4,5}", line):
-                cols.append((m.group(), prev_end, m.end()))
-                prev_end = m.end()
-            continue
-        if not cols or len(line) < 4 or not re.match(r"^[A-Z0-9]{3} ", line):
-            continue
-        sid = line[:3]
-        vals = {}
-        for alt, a, b in cols:
-            v = line[a:b].strip() if len(line) > a else ""
-            if v:
-                vals[alt] = v
-        stations[sid] = vals
-    return stations
-
-
-def _split_fb_value(raw):
-    """'0610+13' -> ('0610', '+13'); '254243' (above FL240, temp implied negative) -> ('2542', '-43')."""
-    raw = (raw or "").strip()
-    if len(raw) == 4:
-        return raw, None
-    if len(raw) >= 6 and raw[4] in "+-":
-        return raw[:4], raw[4:]
-    if len(raw) == 6:
-        return raw[:4], "-" + raw[4:]
-    return raw[:4], None
-
-
-def _station_coords(sid):
-    """Approximate station position from OurAirports runway data (K + 3-letter ID)."""
-    try:
-        from rho.modules.airport_diagram import get_airport_layout
-        lay = get_airport_layout("K" + sid)
-        if lay:
-            return lay["lat0"], lay["lon0"]
-    except Exception:
-        pass
-    return None
-
-
-def get_winds_aloft(station_id=None, lat=None, lon=None, max_nm=150):
-    """
-    Winds aloft forecast (FB, 6-hr) for a station, or for the station nearest lat/lon.
-
-    Returns a dict with decoded winds for 3k, 6k, 9k, 12k ft:
-        { "3000": {"dir": 270, "spd": 15, "temp_c": None, "label": "270° @ 15 kt"},
-          "6000": {...}, "9000": {...}, "12000": {...} }
-    3000 ft has no temperature; it may be missing for high-elevation stations.
-    Returns None if unavailable.
-    """
-    try:
-        stations = _parse_fb(_fetch_fb_text())
-    except Exception:
-        return None
-    if not stations:
-        return None
-
-    sid = (station_id or "").upper()
-    if lat is not None and lon is not None:
-        best, best_d = None, None
-        for cand in stations:
-            c = _station_coords(cand)
-            if not c:
-                continue
-            d = math.hypot(c[0] - lat, (c[1] - lon) * math.cos(math.radians(lat))) * 60
-            if best_d is None or d < best_d:
-                best, best_d = cand, d
-        if best and best_d <= max_nm:
-            sid = best
-    if sid not in stations:
-        return None
-
-    result = {}
-    for alt in ("3000", "6000", "9000", "12000"):
-        raw = stations[sid].get(alt)
-        if not raw:
-            continue
-        wind_raw, temp_raw = _split_fb_value(raw)
-        decoded = _decode_wind_aloft(wind_raw, temp_raw)
-        if decoded:
-            decoded["station"] = sid
-            result[alt] = decoded
-    return result if result else None
-
-
-def get_winds_aloft_for_state(state_abbrev, lat=None, lon=None):
-    """
-    Winds aloft near the departure: nearest FB station to lat/lon when given,
-    otherwise the state's default station.
-    """
-    station = _STATE_TO_WINDS_STATION.get((state_abbrev or "").upper())
-    return get_winds_aloft(station, lat=lat, lon=lon)
-
-
-def _decode_wind_aloft(wind_raw, temp_raw):
-    """
-    Decode an FAA winds aloft encoded string.
-
-    Encoding: DDDSS  (direction in tens of degrees, speed in knots)
-              or 9900  (light and variable, < 5 kt)
-              or 990000 (calm / not available)
-
-    Returns dict: { dir, spd, temp_c, label } or None.
-    """
-    if not wind_raw:
-        return None
-    wind_str = str(wind_raw).strip()
-
-    # Light and variable
-    if wind_str.startswith("9900") or wind_str == "9900":
-        temp_c = _parse_temp_aloft(temp_raw)
-        label = "Light & Variable"
-        if temp_c is not None:
-            label += f"  {temp_c:+d}°C"
-        return {"dir": None, "spd": None, "temp_c": temp_c, "label": label}
-
-    # Standard encoding: first 4 chars = DDSS
-    if len(wind_str) < 4:
-        return None
-
-    try:
-        dd  = int(wind_str[0:2])
-        ss  = int(wind_str[2:4])
-
-        # If direction hundreds digit > 5 → direction = (dd - 50) * 10, speed += 100
-        if dd > 50:
-            direction = (dd - 50) * 10
-            speed     = ss + 100
-        else:
-            direction = dd * 10
-            speed     = ss
-
-        temp_c = _parse_temp_aloft(temp_raw)
-        label  = f"{direction:03d}° @ {speed} kt"
-        if temp_c is not None:
-            label += f"  {temp_c:+d}°C"
-
-        return {"dir": direction, "spd": speed, "temp_c": temp_c, "label": label}
-
-    except (ValueError, IndexError):
-        return None
-
-
-def _parse_temp_aloft(temp_raw):
-    """Parse the temperature field (may be string like '-08', '+06', '06', '-')."""
-    if temp_raw is None:
-        return None
-    try:
-        return int(str(temp_raw).strip())
-    except (ValueError, TypeError):
-        return None
+# The coded winds aloft tables ended on 2026-11-03 for the lower 48, Alaska and Hawaii.
+# The official source is now the GFA map, which has no simple data feed, so the pilot
+# reads the wind there and types it into the brief.
+GFA_WINDS_URL = "https://aviationweather.gov/gfa/#winds"
 
 
 # ── Convenience: full weather brief ──────────────────────────────────────────
@@ -437,15 +255,28 @@ def get_weather_brief(icao, pirep_radius_nm=100):
     """
     Fetch all weather products for a given airport in one call.
 
-    Returns a dict with keys: metar, taf, pireps, sigmets, gairmets
+    Returns a dict with keys: metar, taf, pireps, sigmets, gairmets, unavailable.
+    One failed product never stops the others: its value is empty and its name is
+    listed in "unavailable", which the brief must show to the pilot.
     """
-    return {
-        "metar": get_metar(icao),
-        "taf": get_taf(icao),
-        "pireps": get_pireps(icao, pirep_radius_nm),
-        "sigmets": get_sigmets(),
-        "gairmets": get_gairmets(),
-    }
+    products = (
+        ("metar", "METAR", lambda: get_metar(icao), None),
+        ("taf", "TAF", lambda: get_taf(icao), None),
+        ("pireps", "Pilot reports", lambda: get_pireps(icao, pirep_radius_nm), []),
+        ("sigmets", "SIGMETs", get_sigmets, []),
+        ("gairmets", "G-AIRMETs", get_gairmets, []),
+    )
+    out = {"unavailable": []}
+    with ThreadPoolExecutor(len(products)) as pool:      # side by side, so one slow feed doesn't hold up the rest
+        jobs = [(key, name, pool.submit(fn), empty) for key, name, fn, empty in products]
+    for key, name, job, empty in jobs:
+        try:
+            out[key] = job.result()
+        except Exception as e:
+            print(f"[Rho] {name} unavailable for {icao}: {e}")
+            out[key] = empty
+            out["unavailable"].append(name)
+    return out
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -455,3 +286,19 @@ def _epoch_to_iso(epoch):
     if epoch is None:
         return None
     return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def _wind_dir(v):
+    """Direction in degrees, or None for variable ("VRB") or missing."""
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _fl_to_ft(v):
+    """Flight level in hundreds of feet -> feet."""
+    try:
+        return int(v) * 100
+    except (TypeError, ValueError):
+        return None

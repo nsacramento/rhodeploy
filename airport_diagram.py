@@ -68,7 +68,7 @@ def _load(csv_text=None):
             if ident:
                 idx.setdefault(ident, []).append(row)
         _by_icao = idx
-    _loaded = True
+        _loaded = True      # a failed download tries again next time
 
 
 def _f(v):

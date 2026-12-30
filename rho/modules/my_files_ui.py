@@ -3,6 +3,7 @@
 import streamlit as st
 
 from rho.modules import my_files as mf
+from rho.modules.checklist_view import show_checklist
 
 _KIND = {"checklist": "Checklists", "note": "Notes", "file": "Files"}
 
@@ -14,78 +15,16 @@ def _esc(t):
     return t
 
 
-@st.fragment
 def _run_checklist(doc_id, title, body):
     cl = mf.parse_checklist(body)
     if not cl["sections"]:
         st.info("This checklist is empty.")
         return
-    st.caption("Read every item and do it. Ticks clear when you sign out. "
-               "Rho needs internet, so keep your paper card in the airplane.")
+    st.caption("Read every item and do it. Ticks stay until you start over or close this tab. "
+               "Keep your paper card in the airplane.")
     if cl["intro"]:
         st.caption(_esc(cl["intro"]))
-
-    # Normal / Emergency / Reference, so an emergency is one tap away
-    tabs = {"Normal": "normal", "EMERGENCY": "emergency", "Speeds & data": "reference"}
-    tabs = {k: [i for i, s in enumerate(cl["sections"]) if s["style"] == v] for k, v in tabs.items()}
-    tabs = {k: v for k, v in tabs.items() if v}
-    tab = list(tabs)[0]
-    if len(tabs) > 1:
-        tab = st.segmented_control("Part", list(tabs), default=tab, key="ck_tab_%s" % doc_id,
-                                   label_visibility="collapsed") or tab
-    idx = tabs[tab]
-    sk = "ck_sec_%s_%s" % (doc_id, tab)
-    if st.session_state.get(sk) not in idx:
-        st.session_state[sk] = idx[0]
-
-    def _go(n):
-        st.session_state[sk] = n
-
-    if tab == "EMERGENCY":
-        for n in idx:
-            st.button(_esc(cl["sections"][n]["name"]), key="ck_e_%s_%d" % (doc_id, n), on_click=_go, args=(n,),
-                      type="primary" if n == st.session_state[sk] else "secondary", use_container_width=True)
-        i = st.session_state[sk]
-    else:
-        i = st.selectbox("Section", idx, key=sk, format_func=lambda n: cl["sections"][n]["name"])
-    pos = idx.index(i)
-    sec = cl["sections"][i]
-    keys = ["ck_%s_%d_%d" % (doc_id, i, r) for r, row in enumerate(sec["rows"]) if row[0] == "item"]
-    if sec["style"] == "emergency":
-        st.error("**%s**" % _esc(sec["name"]))
-    else:
-        st.subheader(_esc(sec["name"]), anchor=False)
-    for r, (kind, text, note) in enumerate(sec["rows"]):
-        if kind == "item":
-            st.checkbox("**%s**" % _esc(text) + ("  \u2003:blue[*%s*]" % _esc(note) if note else ""),
-                        key="ck_%s_%d_%d" % (doc_id, i, r))
-        elif kind == "box":
-            if text:
-                st.markdown("**%s**" % _esc(text))
-            else:
-                st.markdown("<hr style='margin:4px 0;border-color:#cbd5e1;'>", unsafe_allow_html=True)
-        elif kind == "remark":
-            st.caption(_esc(text))
-        else:
-            st.markdown("- " + _esc(text))
-    left = [k for k in keys if not st.session_state.get(k)]
-    if keys:
-        if left:
-            st.warning("%d of %d items left in this section" % (len(left), len(keys)))
-        else:
-            st.success("Section complete: %d of %d" % (len(keys), len(keys)))
-
-    def _clear():
-        for k in list(st.session_state.keys()):
-            if str(k).startswith("ck_%s_" % doc_id):
-                st.session_state[k] = False
-        st.session_state[sk] = idx[0]
-    c1, c2, c3 = st.columns(3)
-    c1.button("Previous", key="ck_prev_%s" % doc_id, disabled=pos == 0, on_click=_go, args=(idx[pos - 1],), use_container_width=True)
-    c2.button("Next section", key="ck_next_%s" % doc_id, disabled=pos == len(idx) - 1, on_click=_go,
-              args=(idx[min(pos + 1, len(idx) - 1)],),
-              type="primary" if not left else "secondary", use_container_width=True)
-    c3.button("Start over", key="ck_reset_%s" % doc_id, on_click=_clear, use_container_width=True)
+    show_checklist(doc_id, body, cl)
 
 
 def _delete_button(doc):

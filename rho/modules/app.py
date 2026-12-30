@@ -6,13 +6,13 @@ Run with: streamlit run app.py
 """
 
 import base64
+from html import escape as html_escape
 import streamlit as st
 import pandas as pd
 import os
 import sys
 import io
-from datetime import datetime, timedelta
-import extra_streamlit_components as stx
+from datetime import datetime
 from datetime import datetime as _dt
 import matplotlib
 matplotlib.use("Agg")
@@ -227,8 +227,9 @@ td.cell-total-blank { background: #e2e8f0; color: #94a3b8; text-align: center; }
 .st-key-login_box      { max-width: 560px; margin-left: auto; margin-right: auto; }
 .st-key-disclaimer_box { max-width: 720px; margin-left: auto; margin-right: auto; }
 
-/* Top bar stays on one line on phones */
+/* Top bar stays on one line on phones; other stacked columns keep a gap */
 @media screen and (max-width: 640px) {
+    [data-testid="stHorizontalBlock"] { row-gap: 0.75rem !important; }
     .st-key-topbar [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; gap: 0.5rem !important; }
     .st-key-topbar [data-testid="stHorizontalBlock"] > div { min-width: 0 !important; flex: 1 1 auto !important; width: auto !important; }
 }
@@ -240,7 +241,12 @@ td.cell-total-blank { background: #e2e8f0; color: #94a3b8; text-align: center; }
 """, unsafe_allow_html=True)
 
 # ── Module imports ────────────────────────────────────────────────────────────
-from rho.modules.auth       import sign_in, sign_up, sign_out, get_user_id, try_restore_session, get_user_metadata
+from rho.modules.auth       import (
+    sign_in, sign_up, sign_out, get_user_id, get_user_metadata,
+    restore_session, keep_fresh, current_token,
+)
+from rho.modules import session_cookie
+from rho.modules.weather    import GFA_WINDS_URL
 from rho.modules.insights   import get_preflight_brief, _derive_category, _format_sky
 from rho.modules.comms      import get_comms
 from rho.modules.kneeboard  import generate_kneeboard
@@ -271,6 +277,9 @@ from rho.modules.acs import (
 from rho.modules.airport import get_airports_by_state
 from rho.modules.my_files_ui import page_my_files
 from rho.modules.references import LINKS as REFERENCE_LINKS
+from rho.modules.cloud_builder import show_cloud_builder
+from rho.modules.metar_game import show_metar_game
+from rho.modules.sources import SOURCES, OFFICIAL, OTHER, check_all as check_sources
 from rho.modules.forms import blank_navlog_pdf, preflight_worksheet_pdf
 from rho.modules.visuals import get as get_visual
 from rho.modules.profile import (
@@ -309,7 +318,9 @@ for key, default in [
     ("feedback_ids",          None),   # list of unique feedback entry IDs (int)
     ("feedback_next_id",      0),      # counter for next feedback entry ID
     ("disclaimer_accepted",   False),  # must click through once per session
-    ("clear_auth_cookie",     False),  # set True on sign-out to trigger cookie deletion
+    ("guest",                 False),  # looking around without an account
+    ("auth_view",             None),   # None = landing page | "signin" | "signup"
+    ("auth_notice",           None),   # one-time message above the sign-in form
     ("_restore_attempted",    False),  # prevents repeated restore attempts per session
 ]:
     if key not in st.session_state:
@@ -478,7 +489,29 @@ def show_disclaimer():
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
 
-def show_auth(cookie_manager):
+def _set_auth_view(view):
+    """Callback: open the sign-in or create-account form (from the landing page or as a guest)."""
+    st.session_state.auth_view = view
+
+
+def _signed_in(email):
+    """Switch this session from visitor or guest to the account that just signed in."""
+    ss = st.session_state
+    ss.authenticated, ss.user_email = True, email
+    ss.guest, ss.auth_view, ss.auth_notice = False, None, None
+    ss.user_role = ss.user_name = ss.aircraft_type = ss.aircraft_tail = ss.favorites = None
+    # Keep an instructor invite across the rerun, and open Profile to accept it
+    tok = st.query_params.get("invite")
+    if tok:
+        ss.pending_invite = tok
+        ss.current_page = "profile"
+
+
+def show_auth():
+    """Landing page, or the sign-in / create-account form."""
+    view = st.session_state.auth_view
+    if view is None and st.query_params.get("invite"):
+        view = "signin"
     # Aviation sky background
     st.markdown("""
     <style>
@@ -527,17 +560,13 @@ def show_auth(cookie_manager):
         margin: 0.15rem 0 0;
         font-style: italic;
     }
-    /* Tab colors on dark login background — override global dark rule */
-    [data-baseweb="tab"], [role="tab"] {
-        color: rgba(255,255,255,0.75) !important;
-        font-weight: 600 !important;
-        opacity: 1 !important;
-    }
-    [data-baseweb="tab"][aria-selected="true"],
-    [role="tab"][aria-selected="true"] {
-        color: #ffffff !important;
-        font-weight: 700 !important;
-    }
+    .rho-land { color: #e2ecf7; font-size: 0.95rem; line-height: 1.55; text-align: center; margin: 0.25rem 0 1rem; }
+    .rho-land b { color: #ffffff; }
+    .rho-form-title { color: #ffffff; font-size: 1.25rem; font-weight: 700; margin: 0; }
+    .st-key-auth_switch button, .st-key-auth_switch button p { color: #ffffff !important; }
+    .st-key-auth_switch button { background: transparent !important; border: 1px solid rgba(255,255,255,0.45) !important; }
+    .st-key-guest_go button { background: #38bdf8 !important; border-color: #38bdf8 !important; min-height: 3rem; }
+    .st-key-guest_go button p { color: #0a1628 !important; font-weight: 700; }
     </style>
     """, unsafe_allow_html=True)
 
@@ -548,23 +577,19 @@ def show_auth(cookie_manager):
             <p class="rho-login-tagline">VFR flight planning and training for student pilots</p>
         </div>
         """, unsafe_allow_html=True)
-        st.divider()
-        tab_in, tab_up = st.tabs(["Sign In", "Create Account"])
-        with tab_in:
+        if view is None:
+            _render_landing()
+            return
+        if st.session_state.auth_notice:
+            st.warning(st.session_state.auth_notice)
+        if view == "signin":
+            st.markdown("<p class='rho-form-title'>Sign in</p>", unsafe_allow_html=True)
             with st.form("signin"):
                 email = st.text_input("Email")
                 pw    = st.text_input("Password", type="password")
                 if st.form_submit_button("Sign In", use_container_width=True):
                     try:
-                        result = sign_in(email, pw)
-                        # Persist refresh token in browser cookie
-                        try:
-                            rt = result.get("refresh_token") if result else None
-                            if rt:
-                                cookie_manager.set("rho_refresh", rt,
-                                                   expires_at=datetime.now() + timedelta(days=30))
-                        except Exception:
-                            pass
+                        sign_in(email, pw)
                         # Bootstrap profile from metadata if this is a freshly confirmed account
                         try:
                             prof = get_profile()
@@ -577,17 +602,12 @@ def show_auth(cookie_manager):
                                     )
                         except Exception:
                             pass
-                        st.session_state.authenticated = True
-                        st.session_state.user_email    = email
-                        # Preserve invite token across rerun, redirect to Profile
-                        _tok = st.query_params.get("invite")
-                        if _tok:
-                            st.session_state.pending_invite  = _tok
-                            st.session_state.current_page    = "profile"
+                        _signed_in(email)
                         st.rerun()
                     except Exception as e:
                         st.error(f"Sign-in failed: {e}")
-        with tab_up:
+        else:
+            st.markdown("<p class='rho-form-title'>Create your account</p>", unsafe_allow_html=True)
             with st.form("signup"):
                 email     = st.text_input("Email")
                 pw        = st.text_input("Password (min 6 chars)", type="password")
@@ -607,25 +627,9 @@ def show_auth(cookie_manager):
                         # Email confirmation is required — try signing in immediately,
                         # but gracefully handle the "not confirmed" case.
                         try:
-                            result = sign_in(email, pw)
-                            # Persist refresh token in browser cookie
-                            try:
-                                rt = result.get("refresh_token") if result else None
-                                if rt:
-                                    cookie_manager.set("rho_refresh", rt,
-                                                       expires_at=datetime.now() + timedelta(days=30))
-                            except Exception:
-                                pass
+                            sign_in(email, pw)
                             create_or_update_profile(full_name=full_name, role=role)
-                            st.session_state.authenticated = True
-                            st.session_state.user_email    = email
-                            st.session_state.user_role     = role
-                            st.session_state.user_name     = full_name
-                            # Preserve invite token across rerun, redirect to Profile
-                            _tok = st.query_params.get("invite")
-                            if _tok:
-                                st.session_state.pending_invite = _tok
-                                st.session_state.current_page   = "profile"
+                            _signed_in(email)
                             st.rerun()
                         except Exception as signin_err:
                             err_lower = str(signin_err).lower()
@@ -658,11 +662,178 @@ def show_auth(cookie_manager):
                         else:
                             st.error(f"Sign-up failed: {e}")
 
+        with st.container(key="auth_switch"):
+            c1, c2 = st.columns(2)
+            other = ("signup", "Create an account") if view == "signin" else ("signin", "I have an account")
+            c1.button(other[1], key="auth_other", use_container_width=True, on_click=_set_auth_view, args=(other[0],))
+            c2.button("Back", key="auth_back", use_container_width=True, on_click=_leave_auth)
+
+
+def _leave_auth():
+    """Callback: back to the landing page, or to where a guest was."""
+    st.session_state.auth_view = None
+    st.session_state.auth_notice = None
+    if "invite" in st.query_params:
+        del st.query_params["invite"]
+
+
+def _go_guest():
+    st.session_state.guest = True
+
+
+def _render_landing():
+    st.markdown(
+        "<div class='rho-land'>Brief a flight with live weather and airspace, study procedures, and "
+        "learn weather with quick games.<br><b>No account needed to look around.</b></div>",
+        unsafe_allow_html=True,
+    )
+    st.button("Continue as guest", key="guest_go", type="primary", use_container_width=True, on_click=_go_guest)
+    with st.container(key="auth_switch"):
+        c1, c2 = st.columns(2)
+        c1.button("Sign in", key="land_signin", use_container_width=True, on_click=_set_auth_view, args=("signin",))
+        c2.button("Create account", key="land_signup", use_container_width=True, on_click=_set_auth_view, args=("signup",))
+    st.markdown(
+        "<div class='rho-land' style='font-size:0.82rem;margin-top:0.75rem;'>A free account saves your go / no-go "
+        "decisions, flight log, ACS progress, favorites and private files.</div>",
+        unsafe_allow_html=True,
+    )
+
+
+# ── Guests ────────────────────────────────────────────────────────────────────
+
+# Pages that need an account: page key -> (title, what it does)
+ACCOUNT_PAGES = {
+    "logbook":    ("Flight Log", "saves your flights, briefs and debriefs, and counts your hours toward the certificate"),
+    "skills":     ("ACS Skills", "tracks how ready you are for each checkride task"),
+    "my_files":   ("My Files", "keeps your own checklists, notes and documents private to you"),
+    "profile":    ("Profile", "stores your name, role and default airplane"),
+    "feedback":   ("Feedback", "sends your ideas and problems straight to the Rho team"),
+    "instructor": ("Students", "shows an instructor their connected students"),
+}
+
+
+def is_guest():
+    return bool(st.session_state.guest and not st.session_state.authenticated)
+
+
+def _gate(title, what):
+    """Callback for anything a guest taps that needs an account: opens the prompt below."""
+    st.session_state.gate = (title, what)
+
+
+@st.dialog("Create a free account")
+def _account_prompt(title, what):
+    st.markdown(f"**{title}**")
+    st.markdown(what)
+    st.caption("It's free. Your brief stays here while you sign up or sign in.")
+    if st.button("Create a free account", key="gate_up", type="primary", use_container_width=True):
+        _set_auth_view("signup")
+        st.rerun()
+    if st.button("I have an account", key="gate_in", use_container_width=True):
+        _set_auth_view("signin")
+        st.rerun()
+
+
+def _signin_buttons(where):
+    c1, c2, _ = st.columns([1, 1, 2])
+    c1.button("Create a free account", key=f"gate_up_{where}", type="primary", use_container_width=True,
+              on_click=_set_auth_view, args=("signup",))
+    c2.button("Sign in", key=f"gate_in_{where}", use_container_width=True,
+              on_click=_set_auth_view, args=("signin",))
+
+
+def _example_tag():
+    st.markdown("<span style='background:#fef3c7;color:#92400e;font-weight:700;font-size:11px;"
+                "padding:2px 8px;border-radius:4px;'>EXAMPLE: this is what yours could look like</span>",
+                unsafe_allow_html=True)
+
+
+def page_locked(page):
+    """What an account adds, shown with example data. Every button opens the account prompt."""
+    title, what = ACCOUNT_PAGES[page]
+    st.header(title)
+    st.info(f"**{title} comes with a free account.** It {what}.")
+    _signin_buttons(page)
+    if page not in ("logbook", "skills", "my_files"):
+        return
+    st.divider()
+    _example_tag()
+
+    if page == "logbook":
+        for col, (lbl, val, pct, clr) in zip(st.columns(4), (
+                ("Total Hours", "24.3 / 40", .61, "#15803d"), ("Solo Hours", "4.1 / 10", .41, "#0284c7"),
+                ("Dual Hours", "20.2 / 20", 1, "#7c3aed"), ("Requirements Met", "5 / 11", .45, "#f59e0b"))):
+            col.metric(lbl, val)
+            col.markdown(_progress_html(pct, clr), unsafe_allow_html=True)
+        for i, (line, note) in enumerate((
+                ("KSRQ to KVNC, 1h 12m, Cessna 172S", "GO. Crosswind landings, 6 kt from the left. Flare late on the second one."),
+                ("KSRQ local, 0h 54m, Cessna 172S", "Slow flight and power-off stalls. Altitude within 80 ft."),
+                ("KSRQ to KPGD", "NO-GO. Ceiling 1,400 ft at the destination."))):
+            with st.container(border=True):
+                c1, c2 = st.columns([4, 1])
+                c1.markdown(f"**{line}**  \n{note}")
+                c2.button("Open", key=f"ex_log_{i}", use_container_width=True, on_click=_gate,
+                          args=("Keep every flight in one place", "Rho saves the brief you flew with, your notes and your hours, and shows what's left for your certificate."))
+        st.button("Log a past flight", key="ex_log_add", type="primary", on_click=_gate,
+                  args=("Log your flights", "Add past flights and Rho counts your hours toward the Part 61 minimums."))
+    elif page == "skills":
+        st.markdown("**ACS Checkride Readiness: 38%**, 17 of 45 tasks at standard")
+        st.markdown(_progress_html(.38), unsafe_allow_html=True)
+        for i, (code, clr, name, note) in enumerate((
+                ("R", "#dc2626", "VII-B Power-Off Stalls", "Practice next"),
+                ("Y", "#d97706", "IV-G Crosswind Takeoff & Landing", "Getting there"),
+                ("Y", "#d97706", "VI-C Diversion", "Getting there"),
+                ("G", "#16a34a", "V-A Steep Turns", "At standard"))):
+            c1, c2 = st.columns([4, 1])
+            c1.markdown(f"<span style='background:{clr};color:white;padding:1px 6px;border-radius:3px;font-size:11px;"
+                        f"font-weight:700;'>{code}</span> <b>{name}</b> <span style='color:#475569;'>{note}</span>",
+                        unsafe_allow_html=True)
+            c2.button("Rate", key=f"ex_acs_{i}", use_container_width=True, on_click=_gate,
+                      args=("Track your checkride readiness", "Rate each task after a flight. Rho shows your weak spots, plans your next lesson, and can share it with your instructor."))
+    else:
+        for i, n in enumerate(("Cessna 172S checklist", "Preflight walk-around", "Notes from lesson 14", "Weight and balance sheet.pdf")):
+            st.button(n, key=f"ex_file_{i}", use_container_width=True, on_click=_gate,
+                      args=("Bring your own checklists", "Add your checklists, notes, photos and PDFs. Tick through a checklist in the airplane. Only you can open your files."))
+        st.button("Add a checklist", key="ex_file_add", type="primary", on_click=_gate,
+                  args=("Bring your own checklists", "Type or upload a checklist and run it item by item. Only you can open your files."))
+
+
+def page_home_guest():
+    st.header("Welcome to Rho")
+    st.markdown("You're looking around as a guest. Here's what you can do now:")
+    c1, c2, c3 = st.columns(3)
+    for col, key, label, text in (
+        (c1, "preflight", "Plan a flight", "Live weather, airspace, TFRs, frequencies, a kneeboard and a nav log."),
+        (c2, "procedures", "Study procedures", "Maneuvers, flows, emergencies and speeds, step by step."),
+        (c3, "games", "Play a game", "Build clouds, or decode a live weather report."),
+    ):
+        with col:
+            if st.button(label, key=f"guest_{key}", type="primary", use_container_width=True):
+                st.session_state.current_page = key
+                st.rerun()
+            st.caption(text)
+    st.divider()
+    st.markdown("**See what a free account adds**")
+    c1, c2, c3 = st.columns(3)
+    for col, key, label, text in (
+        (c1, "logbook", "Flight Log", "Every brief, decision and debrief, with your hours counted."),
+        (c2, "skills", "ACS Progress", "How ready you are for each checkride task."),
+        (c3, "my_files", "My Files", "Your own checklists, notes and documents, private to you."),
+    ):
+        with col:
+            if st.button(label, key=f"guest_{key}", use_container_width=True):
+                st.session_state.current_page = key
+                st.rerun()
+            st.caption(text)
+    _signin_buttons("home")
+
+
 # ── Navigation ────────────────────────────────────────────────────────────────
 
 def show_nav():
+    guest = is_guest()
     # Lazy-load profile into session state once per session
-    if st.session_state.user_role is None:
+    if st.session_state.user_role is None and not guest:
         try:
             prof = get_profile()
             if prof:
@@ -673,16 +844,15 @@ def show_nav():
         except Exception:
             pass
 
-    name_display = st.session_state.user_name or st.session_state.user_email or "Pilot"
-    role_display = (st.session_state.user_role or "student").capitalize()
+    name_display = "Guest" if guest else (st.session_state.user_name or st.session_state.user_email or "Pilot")
+    role_display = "Nothing is saved" if guest else (st.session_state.user_role or "student").capitalize()
 
     # Five sections. A section with more than one page shows a second row.
-    # To add the training games: add ("Games", "games") to Train.
     sections = [
         ("Home",     [("Home", "home")]),
         ("Fly",      [("Pre-Flight Brief", "preflight"), ("Flight Log", "logbook"), ("Tools", "tools")]),
         ("Train",    [("Procedures", "procedures"), ("Techniques", "techniques"),
-                      ("References", "references")]),
+                      ("Games", "games"), ("References", "references")]),
         ("Progress", [("ACS Skills", "skills")]),
         ("My Files", [("My Files", "my_files")]),
     ]
@@ -708,18 +878,25 @@ def show_nav():
             unsafe_allow_html=True,
         )
     with acct_col:
-        with st.popover("Account", use_container_width=True):
-            for _lbl, _key in (("Profile", "profile"), ("Guide", "guide"), ("Feedback", "feedback")):
+        with st.popover("Sign in" if guest else "Account", use_container_width=True):
+            if guest:
+                st.button("Sign in", key="nav_signin", type="primary", use_container_width=True,
+                          on_click=_set_auth_view, args=("signin",))
+                st.button("Create account", key="nav_signup", use_container_width=True,
+                          on_click=_set_auth_view, args=("signup",))
+            for _lbl, _key in ((("Guide", "guide"), ("Data Sources", "sources")) if guest else
+                               (("Profile", "profile"), ("Guide", "guide"), ("Data Sources", "sources"),
+                                ("Feedback", "feedback"))):
                 if st.button(_lbl, key=f"acct_{_key}", use_container_width=True,
                              type="primary" if st.session_state.current_page == _key else "secondary"):
                     st.session_state.current_page = _key
                     st.rerun()
-            st.divider()
-            if st.button("Sign Out", key="signout", use_container_width=True):
+            if not guest:
+                st.divider()
+            if not guest and st.button("Sign Out", key="signout", use_container_width=True):
                 sign_out()
                 # Clear everything, so the next person on this device sees nothing of yours
                 st.session_state.clear()
-                st.session_state.clear_auth_cookie  = True
                 st.session_state._restore_attempted = True
                 st.rerun()
 
@@ -752,7 +929,7 @@ def show_nav():
             _go(dict(pages)[sub])
 
     # ── Profile missing banner ────────────────────────────────────────────────
-    if st.session_state.user_role is None:
+    if st.session_state.user_role is None and not guest:
         col_pmsg, col_pbtn = st.columns([5, 1])
         with col_pmsg:
             st.warning("Profile not set up — add your name, role, and default aircraft.")
@@ -763,7 +940,7 @@ def show_nav():
 
     # ── Active flight banner ──────────────────────────────────────────────────
     try:
-        active_flights = get_active_flights()
+        active_flights = [] if guest else get_active_flights()
     except Exception:
         active_flights = []
 
@@ -787,6 +964,9 @@ def show_nav():
 # ── Dashboard / Home ──────────────────────────────────────────────────────────
 
 def page_home():
+    if is_guest():
+        page_home_guest()
+        return
     name_str = st.session_state.user_name or st.session_state.user_email or "Pilot"
     st.header(f"Welcome back, {name_str}")
 
@@ -984,7 +1164,10 @@ def page_preflight():
         with st.spinner("Fetching weather, airspace, and comms..."):
             try:
                 brief          = get_preflight_brief(origin, dest, cruise_alt_ft=alt)
-                skill_warnings = get_skill_warnings(brief)
+                try:
+                    skill_warnings = [] if is_guest() else get_skill_warnings(brief)
+                except Exception:
+                    skill_warnings = []
                 comms_o        = get_comms(origin)
                 comms_d        = get_comms(dest)
                 st.session_state.last_brief = {
@@ -994,7 +1177,9 @@ def page_preflight():
                     "tail_number":  pf_tail,
                 }
             except Exception as e:
-                st.error(f"Brief failed: {e}")
+                print(f"[Rho] Brief failed: {e!r}")
+                st.error("The brief didn't finish. Please try again in a minute. If it keeps happening, "
+                         "get your weather from aviationweather.gov or call 1-800-WX-BRIEF.")
                 return
 
     if st.session_state.last_brief:
@@ -1045,6 +1230,43 @@ def _fmt_ts(iso_str):
         return dt.strftime("%Y-%m-%d %H:%M UTC")
     except Exception:
         return str(iso_str)[:16]
+
+
+def _fmt_z(iso_str):
+    """'2026-12-29T18:00Z' -> '29th 18Z' style: day/hourZ, as pilots read a TAF."""
+    try:
+        t = _dt.fromisoformat(str(iso_str).replace("Z", "+00:00"))
+        return f"{t.day:02d}/{t.hour:02d}{'' if not t.minute else f'{t.minute:02d}'}Z"
+    except ValueError:
+        return "?"
+
+
+def _winds_entry(brief):
+    """Winds aloft, read by the pilot from the official map. Feeds the nav log and kneeboard."""
+    alt = int(brief.get("cruise_alt_ft") or 3500)
+    with st.expander("Winds aloft: add them for your nav log", expanded=not brief.get("winds_aloft")):
+        st.markdown(f"The old winds aloft tables ended in November 2026. Open the [official winds map]({GFA_WINDS_URL}), "
+                    f"set it near **{alt:,} ft**, and enter the wind along your route.")
+        with st.form(f"winds_{brief['origin_icao']}_{brief['dest_icao']}_{alt}", border=False):
+            c1, c2, c3 = st.columns(3)
+            wdir = c1.number_input("From (degrees true)", 0, 360, value=None, step=10, placeholder="270")
+            wspd = c2.number_input("Speed (kt)", 0, 150, value=None, step=1, placeholder="15")
+            wtmp = c3.number_input("Temp (°C, optional)", -60, 50, value=None, step=1)
+            if st.form_submit_button("Use this wind"):
+                if wdir is None or wspd is None:
+                    st.error("Enter both direction and speed.")
+                else:
+                    wdir = wdir or 360
+                    brief["winds_aloft"] = {str(alt): {
+                        "dir": wdir, "spd": wspd, "temp_c": wtmp, "station": "pilot",
+                        "label": f"{wdir:03d}° @ {wspd} kt" + (f"  {wtmp:+d}°C" if wtmp is not None else ""),
+                    }}
+                    st.rerun()
+        wa = (brief.get("winds_aloft") or {}).get(str(alt))
+        if not wa:
+            st.caption("Until you add it, the nav log and kneeboard assume no wind: groundspeed equals airspeed.")
+    if wa:
+        st.success(f"Using {wa['label']} at {alt:,} ft in your nav log and kneeboard.")
 
 
 def _render_brief_snapshot(flight):
@@ -1128,7 +1350,8 @@ def _render_brief(brief, skill_warnings, comms_o, comms_d, aircraft_key=None, ta
     d      = brief["dest_assess"]
 
     # Brief timestamp
-    st.caption(f"Brief generated: {_dt.utcnow().strftime('%Y-%m-%d %H:%M UTC')}")
+    st.caption(f"Brief generated: {brief.get('generated_utc', 'time unknown')}")
+    st.button("Where this data comes from", key="brief_sources", type="tertiary", on_click=_open_sources)
 
     # ── Go/No-Go banner ───────────────────────────────────────────────────────
     banner = {"GO": ("GO", "#15803d"), "CAUTION": ("CAUTION", "#92400e"), "NO-GO": ("NO-GO", "#991b1b")}
@@ -1210,8 +1433,14 @@ def _render_brief(brief, skill_warnings, comms_o, comms_d, aircraft_key=None, ta
 
             rows = []
             wd, wk = assess.get("wind_dir"), assess.get("wind_kt")
-            if wd is not None and wk is not None:
+            if not assess.get("raw_metar"):
+                rows.append(("Weather", "<b>No current report.</b> Conditions here are unknown."))
+            elif not wk:
+                rows.append(("Winds", "Calm"))
+            elif wd is not None:
                 rows.append(("Winds", f"{wd:03d}&deg; @ {wk} kt"))
+            else:
+                rows.append(("Winds", f"Variable @ {wk} kt"))
             _act = layouts.get(icao, (None, None))[1]
             if _act:
                 rows.append(("Favored Runway",
@@ -1219,10 +1448,12 @@ def _render_brief(brief, skill_warnings, comms_o, comms_d, aircraft_key=None, ta
             elif assess.get("best_runway"):
                 xw = f" ({assess['crosswind_kt']:.0f} kt XW)" if assess.get("crosswind_kt") else ""
                 rows.append(("Active Runway", f"{assess['best_runway']}{xw} — left traffic (verify A/FD)"))
-            rows.append(("Sky", _decode_sky(assess.get("sky_conditions", ""))))
+            if assess.get("raw_metar"):
+                rows.append(("Sky", _decode_sky(assess.get("sky_conditions", ""))))
             if assess.get("ceiling_ft"):
                 rows.append(("Ceiling", f"{assess['ceiling_ft']:,} ft AGL"))
-            rows.append(("Visibility", f"{assess.get('visibility', 'N/A')} sm"))
+            if assess.get("visibility") is not None:
+                rows.append(("Visibility", f"{assess['visibility']:g}{'+' if assess['visibility'] >= 10 else ''} sm"))
             if assess.get("temp_c") is not None:
                 spread = ""
                 if assess.get("dewpoint_c") is not None:
@@ -1241,24 +1472,22 @@ def _render_brief(brief, skill_warnings, comms_o, comms_d, aircraft_key=None, ta
             if comms.get("atis"):   freq_parts.append(f"{comms.get('wx_label') or 'ATIS'} {comms['atis']}")
             if comms.get("clearance") and comms.get("has_tower"):
                 freq_parts.append(f"CLNC {comms['clearance']}")
-            if comms.get("tower"):  freq_parts.append(f"TWR {comms['tower']}")
+            if comms.get("tower"):
+                freq_parts.append("TWR " + " or ".join(t["freq"] for t in (comms.get("tower_all") or [])[:3]))
             if comms.get("ground"): freq_parts.append(f"GND {comms['ground']}")
-            if comms.get("unicom"): freq_parts.append(f"UNICOM {comms['unicom']}")
             if comms.get("ctaf"):   freq_parts.append(f"CTAF {comms['ctaf']}")
-            if comms.get("approach"):
-                seen = set()
-                for a in comms["approach"]:
-                    freq = (a.get("freq") or "").strip()
-                    try:
-                        freq_f = float(freq.split()[0].replace(";", ""))
-                    except (ValueError, IndexError):
-                        continue
-                    if freq not in seen and freq_f < 136:
-                        freq_parts.append(f"APP {freq.split()[0]}")
-                        seen.add(freq)
-                        break
+            if comms.get("unicom"): freq_parts.append(f"UNICOM {comms['unicom']}")
+            for ap in (comms.get("approach") or [])[:3]:
+                freq_parts.append(f"{ap.get('facility') or ''} APP {ap['freq']}".strip() + (f" ({ap['sector'].lower()})" if ap.get("sector") else ""))
             if freq_parts:
-                rows.append(("Comms", " &nbsp;|&nbsp; ".join(freq_parts)))
+                note = f"FAA data effective {comms.get('effective')}."
+                if comms.get("tower_hours") and comms["tower_hours"] != "24":
+                    note = f"Tower open {comms['tower_hours'].lower()} local. " + note
+                if not comms.get("current"):
+                    note += " <b style='color:#92400e;'>A newer FAA cycle is out. Verify in the Chart Supplement.</b>"
+                rows.append(("Comms", " &nbsp;|&nbsp; ".join(freq_parts) + f"<br><span style='color:#475569;'>{note}</span>"))
+            else:
+                rows.append(("Comms", "None listed by the FAA. Check the Chart Supplement."))
 
             # Airport links
             rows.append(("Links", (
@@ -1296,8 +1525,8 @@ def _render_brief(brief, skill_warnings, comms_o, comms_d, aircraft_key=None, ta
                         st.code(raw_taf)
                     if forecasts:
                         for fc in forecasts[:6]:
-                            t_from = fc.get("time_from", "")
-                            t_to   = fc.get("time_to", "")
+                            t_from = _fmt_z(fc.get("valid_from_utc"))
+                            t_to   = _fmt_z(fc.get("valid_to_utc"))
                             fc_cat = _derive_category(
                                 _ceiling_from_fc(fc),
                                 _parse_vis_fc(fc),
@@ -1359,29 +1588,6 @@ def _render_brief(brief, skill_warnings, comms_o, comms_d, aircraft_key=None, ta
     # ── Techniques for this flight ───────────────────────────────────────────
     _render_brief_techniques(brief, comms_o, comms_d, layouts)
 
-    # ── Winds Aloft ──────────────────────────────────────────────────────────
-    winds_aloft = brief.get("winds_aloft")
-    if winds_aloft:
-        with st.expander("Winds Aloft", expanded=False):
-            alts    = ["3000", "6000", "9000", "12000"]
-            wa_rows = []
-            for alt in alts:
-                wa = winds_aloft.get(alt)
-                if wa:
-                    wa_rows.append((f"{int(alt):,} ft", wa.get("label", "—")))
-            if wa_rows:
-                wa_tbl = "<table style='width:100%;font-size:11px;border-collapse:collapse;'>"
-                for lbl, val in wa_rows:
-                    wa_tbl += (
-                        f"<tr><td style='padding:2px 4px;color:#6b7280;white-space:nowrap;"
-                        f"font-weight:500;width:90px;'>{lbl}</td>"
-                        f"<td style='padding:2px 4px;'>{val}</td></tr>"
-                    )
-                wa_tbl += "</table>"
-                st.markdown(wa_tbl, unsafe_allow_html=True)
-            else:
-                st.caption("Winds aloft data unavailable for this region.")
-
     # ── Aircraft ──────────────────────────────────────────────────────────────
     ac_key  = aircraft_key
     ac_tail = tail_number
@@ -1419,7 +1625,8 @@ def _render_brief(brief, skill_warnings, comms_o, comms_d, aircraft_key=None, ta
         dist = route["direct"].get("distance_nm")
         pens = route["direct"].get("airspace_penetrations", [])
         if dist:
-            pen_str = f" | {len(pens)} airspace penetration(s)" if pens else " | No airspace conflicts at planned altitude"
+            pen_str = f" | {len(pens)} airspace penetration(s)" if pens else (
+                " | Airspace NOT checked" if brief.get("airspaces") is None else " | No airspace conflicts at planned altitude")
             st.info(f"Direct route: **{dist} nm**{pen_str}")
         if pens:
             for p in pens:
@@ -1450,8 +1657,24 @@ def _render_brief(brief, skill_warnings, comms_o, comms_d, aircraft_key=None, ta
         st.subheader("Hazards & Advisories")
         for w in all_hazards:
             st.warning(w)
+    elif any(n != "Pilot reports" for n, _ in brief.get("unchecked") or []):
+        st.warning("No hazards found in what Rho could check, but some sources didn't answer. See the list at the top.")
     else:
-        st.success("No significant hazards — standard VFR conditions")
+        st.success("No hazards found in the sources Rho checks. NOTAMs are not included: check them on "
+                   "the FAA NOTAM Search page.")
+
+    # ── Pilot reports ─────────────────────────────────────────────────────────
+    pireps = []
+    for wx in (brief.get("origin_wx") or {}, brief.get("dest_wx") or {}):
+        pireps += [p["raw"] for p in wx.get("pireps") or [] if p.get("raw") and p["raw"] not in pireps]
+    no_pireps = any(n == "Pilot reports" for n, _ in brief.get("unchecked") or [])
+    with st.expander(f"Pilot reports within 100 nm ({'not available' if no_pireps else len(pireps)})"):
+        if no_pireps:
+            st.caption("The weather service didn't answer for pilot reports. Try again in a few minutes.")
+        elif not pireps:
+            st.caption("None right now.")
+        for raw in pireps[:15]:
+            st.code(raw, language=None)
 
     # ── SIGMETs (full text) ───────────────────────────────────────────────────
     sigmets = brief.get("sigmets") or []
@@ -1469,6 +1692,7 @@ def _render_brief(brief, skill_warnings, comms_o, comms_d, aircraft_key=None, ta
     # ── Downloads ─────────────────────────────────────────────────────────────
     st.divider()
     st.subheader("Flight Documents")
+    _winds_entry(brief)
     dl_c1, dl_c2 = st.columns(2)
 
     with dl_c1:
@@ -1513,6 +1737,14 @@ def _render_brief(brief, skill_warnings, comms_o, comms_d, aircraft_key=None, ta
     # ── Go / No-Go decision ───────────────────────────────────────────────────
     st.divider()
     st.subheader("Your Decision")
+    if is_guest():
+        st.caption("Make the call, and Rho keeps this brief, your notes and the outcome in your Flight Log.")
+        g1, g2 = st.columns(2)
+        why = ("Save this decision", "Your go / no-go, this whole brief and your notes go into your Flight Log, "
+               "so you and your instructor can look back at what you decided and why.")
+        g1.button("GO — Save and create flight log", key="g_go", type="primary", use_container_width=True, on_click=_gate, args=why)
+        g2.button("NO-GO — Archive brief only", key="g_nogo", use_container_width=True, on_click=_gate, args=why)
+        return
     notes = st.text_area("Pilot notes (optional)", key="brief_notes", height=80)
 
     col_go, col_nogo = st.columns(2)
@@ -1578,7 +1810,9 @@ def _interpret_metar(assess):
     # Winds
     wd = assess.get("wind_dir")
     wk = assess.get("wind_kt")
-    if wd is not None and wk is not None:
+    if wd is None and wk:
+        parts.append(f"Wind variable at {wk} knots.")
+    elif wd is not None and wk:
         compass = _deg_to_compass(wd)
         parts.append(f"Wind from {wd:03d}° ({compass}) at {wk} knots.")
     elif wk == 0:
@@ -3152,7 +3386,7 @@ def page_guide():
         "The menu has five sections: Home, Fly (brief, flight log, tools), Train (procedures, techniques, references), "
         "Progress (ACS skills), and My Files. Profile, this Guide, and Feedback are in the Account menu at the top right. "
         "Instructors connect to student accounts via an invite link generated in the Profile page. "
-        "All weather data — METAR, TAF, SIGMET, winds aloft — is fetched live each time you generate a brief."
+        "Weather (METAR, TAF, SIGMET, G-AIRMET, pilot reports) and TFRs are fetched live each time you generate a brief. You add winds aloft yourself from the official map."
     )
 
 
@@ -3230,7 +3464,9 @@ def _render_card_item(item, ac, focus_reason=None):
 # ── Favorites ─────────────────────────────────────────────────────────────────
 
 def _favorites():
-    """This account's short list (loaded once per session)."""
+    """This account's short list (loaded once per session). Guests have none."""
+    if is_guest():
+        return []
     if st.session_state.get("favorites") is None:
         try:
             favs = get_favorites()
@@ -3368,6 +3604,10 @@ def _render_library(title, intro, items, key_suffix):
             label = f"{item['title']}" + (f"  ·  ACS {item['acs']}" if item.get("acs") else "")
             with st.expander(label, expanded=is_focus or (bool(q) and len(hits) == 1)):
                 _render_training_item(item, ac, focus.get("reason") if is_focus else None)
+                if is_guest():
+                    st.button("Add to favorites", key=f"favtog_{item['key']}", on_click=_gate,
+                              args=("Build your short list", "Favorites put the maneuvers you're working on one tap away, right on your home page."))
+                    continue
                 st.button("Remove from favorites" if item["key"] in favs else "Add to favorites",
                           key=f"favtog_{item['key']}", on_click=_toggle_favorite, args=(item["key"],))
     if not hits:
@@ -3406,6 +3646,82 @@ def page_references():
             f"<div style='font-size:0.86rem;color:#475569;'>{what}</div></div>"
             for name, url, what in links)
         st.markdown(rows, unsafe_allow_html=True)
+
+
+GAMES = [
+    ("clouds", "Cloud Builder", "Mix height, air, lift and moisture, and see which cloud you get."),
+    ("metar", "Crack the METAR", "Decode a real weather report, one piece at a time."),
+]
+
+
+def page_games():
+    ss = st.session_state
+    game = next((g for g in GAMES if g[0] == ss.get("game")), None)
+    if game is None:
+        st.header("Games")
+        st.caption("Short games for the things that are hard to memorize. No account needed.")
+        for col, (key, title, what) in zip(st.columns(2), GAMES):
+            with col, st.container(border=True):
+                st.markdown(f"**{title}**")
+                st.caption(what)
+                if st.button("Play", key=f"play_{key}", type="primary", use_container_width=True):
+                    ss.game = key
+                    st.rerun()
+        return
+    if st.button("All games", key="games_back"):
+        ss.game = None
+        st.rerun()
+    st.header(game[1])
+    if game[0] == "clouds":
+        show_cloud_builder()
+    else:
+        show_metar_game(US_STATES)
+
+
+def _render_source_check():
+    """Live check of every source, from this server."""
+    with st.spinner("Checking every source..."):
+        rows, when = check_sources()
+    bad = [n for n, ok, _ in rows if not ok]
+    if bad:
+        st.error(f"**{len(bad)} of {len(rows)} sources have a problem:** {', '.join(bad)}")
+    else:
+        st.success(f"**All {len(rows)} sources are working.**")
+    html = "".join(
+        f"<div style='display:flex;gap:10px;padding:8px 2px;border-bottom:1px solid #dbe2ea;font-size:0.9rem;'>"
+        f"<b style='color:{'#15803d' if ok else '#991b1b'};min-width:76px;'>{'Working' if ok else 'Problem'}</b>"
+        f"<div><b>{name}</b><br><span style='color:#475569;'>{html_escape(detail)}</span></div></div>"
+        for name, ok, detail in rows)
+    st.markdown(html, unsafe_allow_html=True)
+    st.caption(f"Checked {when}. This shows that each source answers with sensible data. It can't prove that every value is right.")
+
+
+def page_sources():
+    st.header("Data Sources")
+    st.caption("Where Rho gets its information, how current it is, and what to trust when they disagree. "
+               "The official source always wins.")
+    if st.button("Check every source now", key="src_check", type="primary"):
+        st.session_state.src_checked = True
+    if st.session_state.get("src_checked"):
+        _render_source_check()
+    tag = {OFFICIAL: ("#dcfce7", "#166534"), OTHER: ("#fef3c7", "#92400e")}
+    for group, items in SOURCES:
+        st.markdown(f"#### {group}")
+        html = ""
+        for data, source, url, status, current, governs in items:
+            bg, fg = tag.get(status, ("#e2e8f0", "#334155"))
+            name = (f"<a href='{url}' target='_blank' rel='noopener noreferrer' style='color:#1d4ed8;'>{source}</a>" if url else source)
+            html += (f"<div style='padding:10px 2px;border-bottom:1px solid #dbe2ea;line-height:1.5;'>"
+                     f"<b>{data}</b> <span style='background:{bg};color:{fg};font-weight:700;font-size:11px;padding:1px 7px;"
+                     f"border-radius:4px;white-space:nowrap;'>{status}</span>"
+                     f"<div style='font-size:0.88rem;'>From: {name}</div>"
+                     f"<div style='font-size:0.86rem;color:#475569;'>{current}. <b>Trust first:</b> {governs}.</div></div>")
+        st.markdown(html, unsafe_allow_html=True)
+
+
+def _open_sources():
+    """Callback: jump to the Data Sources page."""
+    st.session_state.current_page = "sources"
 
 
 def _vfr_mins_table_html(highlight=None):
@@ -3449,7 +3765,7 @@ def _render_brief_vfr_mins(brief):
     title = "VFR Weather Minimums — today's check" + (" — needs a look" if problem else " — meets minimums")
     with st.expander(title, expanded=problem):
         stat_style = {"OK": ("#dcfce7", "#166534", "MEETS"), "TIGHT": ("#fef3c7", "#92400e", "TIGHT"),
-                      "BELOW": ("#fee2e2", "#991b1b", "BELOW")}
+                      "BELOW": ("#fee2e2", "#991b1b", "BELOW"), "UNKNOWN": ("#e2e8f0", "#334155", "UNKNOWN")}
         html = ("<table style='width:100%;font-size:12px;border-collapse:collapse;margin-bottom:0.5rem;'>"
                 "<tr style='background:#f1f5f9;'><th style='text-align:left;padding:4px 8px;'>Airport</th>"
                 "<th style='text-align:left;padding:4px 8px;'>Surface airspace</th>"
@@ -3509,53 +3825,58 @@ def _render_brief_techniques(brief, comms_o, comms_d, layouts):
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main():
-    # ── Cookie manager — must be first to read browser cookies ────────────────
-    cookie_manager = stx.CookieManager(key="rho_cm")
+    ss = st.session_state
 
-    # ── Clear cookie on sign-out ──────────────────────────────────────────────
-    if st.session_state.get("clear_auth_cookie"):
-        try:
-            cookie_manager.delete("rho_refresh")
-        except Exception:
-            pass
-        st.session_state.clear_auth_cookie = False
-
-    # ── Try to restore session from saved refresh token ───────────────────────
-    if not st.session_state.authenticated and not st.session_state.get("_restore_attempted"):
-        st.session_state._restore_attempted = True
-        try:
-            saved_token = cookie_manager.get("rho_refresh")
-            if saved_token:
-                email, new_token = try_restore_session(saved_token)
-                if email and new_token:
-                    try:
-                        cookie_manager.set("rho_refresh", new_token,
-                                           expires_at=datetime.now() + timedelta(days=30))
-                    except Exception:
-                        pass
-                    st.session_state.authenticated      = True
-                    st.session_state.user_email         = email
-                    st.session_state.disclaimer_accepted = True  # returning user — skip disclaimer
-                    st.rerun()
-                else:
-                    try:
-                        cookie_manager.delete("rho_refresh")
-                    except Exception:
-                        pass
-        except Exception:
-            pass
-
-    if not st.session_state.authenticated:
-        show_auth(cookie_manager)
+    # Public health page for the daily check: rhocopilot.com/?status=1
+    if st.query_params.get("status") == "1":
+        st.header("Rho source check")
+        _render_source_check()
         return
 
-    if not st.session_state.disclaimer_accepted:
+    # ── Stay signed in: restore after a refresh, renew before it expires ──────
+    if not ss.authenticated and not ss._restore_attempted:
+        ss._restore_attempted = True
+        saved = session_cookie.read()
+        if saved:
+            status, email = restore_session(saved)
+            if status == "ok":
+                _signed_in(email)
+                ss.disclaimer_accepted = True      # returning user, already agreed
+            elif status == "retry":                # service trouble: keep the saved sign-in
+                ss.auth_view = "signin"
+                ss.auth_notice = "Rho couldn't reach the sign-in service. Refresh the page in a minute, or sign in below."
+                ss._keep_cookie = True
+    elif ss.authenticated and keep_fresh() == "invalid":
+        ss.clear()
+        ss.auth_view = "signin"
+        ss.auth_notice = "You were signed out. Please sign in again."
+        ss._restore_attempted = True
+        st.rerun()
+
+    # The browser's copy always follows this session (empty once signed out)
+    if ss.authenticated:
+        ss._keep_cookie = False
+        session_cookie.write(current_token())
+    elif not ss.get("_keep_cookie"):
+        session_cookie.write(None)
+
+    if not ss.authenticated and (ss.auth_view or not ss.guest):
+        show_auth()
+        return
+
+    if not ss.disclaimer_accepted:
         show_disclaimer()
         return
 
     page = show_nav()
 
-    if page == "home":
+    gate = ss.pop("gate", None)
+    if gate and is_guest():
+        _account_prompt(*gate)
+
+    if is_guest() and page in ACCOUNT_PAGES:
+        page_locked(page)
+    elif page == "home":
         page_home()
     elif page == "preflight":
         page_preflight()
@@ -3579,6 +3900,10 @@ def main():
         page_techniques()
     elif page == "references":
         page_references()
+    elif page == "sources":
+        page_sources()
+    elif page == "games":
+        page_games()
     elif page == "my_files":
         page_my_files()
 

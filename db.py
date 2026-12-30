@@ -12,7 +12,7 @@ Import pattern for all modules:
 
 import os
 from dotenv import load_dotenv
-from supabase import create_client
+from supabase import ClientOptions, create_client
 
 load_dotenv()
 
@@ -25,7 +25,9 @@ def _new_client():
     key = os.environ.get("SUPABASE_ANON_KEY")
     if not url or not key:
         raise EnvironmentError("SUPABASE_URL and SUPABASE_ANON_KEY must be set in ~/rho/.env")
-    return create_client(url, key)
+    # No background refresh: an abandoned tab would keep replacing the saved sign-in behind
+    # the browser's back, and the browser's copy would stop working. auth.keep_fresh() does it.
+    return create_client(url, key, options=ClientOptions(auto_refresh_token=False))
 
 
 def _session_state():

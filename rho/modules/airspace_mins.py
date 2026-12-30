@@ -235,6 +235,9 @@ def check_vfr_minimums(brief, comms_o=None, comms_d=None, pattern_agl=1000):
         ceil = a.get("ceiling_ft")
         vis = a.get("visibility")
         status, notes = "OK", []
+        if ceil is None and vis is None:
+            status = "UNKNOWN"
+            notes.append("no current weather here, so Rho can't check")
 
         # 1) Basic VFR in a surface area (1,000 ft ceiling, 3 sm)
         if known or c.get("has_tower"):
