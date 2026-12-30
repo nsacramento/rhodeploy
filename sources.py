@@ -36,6 +36,8 @@ SOURCES = [
          "FAA updates it on a 28 or 56 day cycle", "Current sectional and Chart Supplement"),
         ("Radio frequencies and tower hours", "FAA NASR data", "https://www.faa.gov/air_traffic/flight_info/aeronav/aero_data/NASR_Subscription/", OFFICIAL,
          "A new FAA file every 28 days. Each brief shows the date of the one it used", "Chart Supplement and NOTAMs"),
+        ("Taxi maps and airspace slices in the games", "FAA Aeronautical Data (ADDS)", "https://adds-faa.opendata.arcgis.com", OFFICIAL,
+         "Checked once a day. Signs and hold lines are placed by Rho", "FAA airport diagram, sectional and NOTAMs"),
         ("Runway drawings", "OurAirports positions with FAA runway names", "https://ourairports.com", OTHER, "No set schedule", "FAA airport diagram"),
         ("Magnetic variation", "NOAA World Magnetic Model 2025", "https://www.ncei.noaa.gov/products/world-magnetic-model", OFFICIAL,
          "Valid 2025 to 2030", "Isogonic lines on your sectional"),
@@ -62,8 +64,15 @@ SOURCES = [
 # ── Live checks: each returns a short "what I saw", or raises ─────────────────
 
 def _awc(endpoint, **params):
-    r = requests.get(f"https://aviationweather.gov/api/data/{endpoint}", params={**params, "format": "json"},
-                     headers=_HEADERS, timeout=15)
+    # A busy answer (429 or 5xx) gets two more tries, so a brief hiccup isn't reported as an outage
+    for wait in (2, 5, None):
+        r = requests.get(f"https://aviationweather.gov/api/data/{endpoint}", params={**params, "format": "json"},
+                         headers=_HEADERS, timeout=15)
+        if r.status_code != 429 and r.status_code < 500:
+            break
+        if wait is None:
+            raise ValueError(f"the weather service answered with error {r.status_code}, three times in a row")
+        time.sleep(wait)
     r.raise_for_status()
     return [] if r.status_code == 204 else r.json()
 
@@ -131,6 +140,14 @@ def _layout():
     return "KSRQ runway positions found"
 
 
+def _taxi():
+    from rho.modules.taxi_map import Field, load
+    f = Field(load("KSRQ"))
+    if len(f.pieces) < 60 or "14" not in f.ends or not f.starts:
+        raise ValueError("the KSRQ taxi map changed: the Airport Signs game may not work")
+    return f"KSRQ, {len(f.pieces)} taxiway pieces"
+
+
 def _tiles():
     r = requests.get("https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/8/107/69", headers=_HEADERS, timeout=15)
     r.raise_for_status()
@@ -152,7 +169,7 @@ CHECKS = [
     ("G-AIRMETs", lambda: _listed("gairmet", "hazard")),
     ("Pilot reports", lambda: _listed("pirep", "rawOb", id="KSRQ", distance=200)),
     ("TFRs", _tfr), ("FAA airports and runways", _airport), ("FAA airspace", _airspace),
-    ("Radio frequencies", _freqs), ("Runway drawings", _layout), ("Map background", _tiles),
+    ("Radio frequencies", _freqs), ("Runway drawings", _layout), ("Taxi maps", _taxi), ("Map background", _tiles),
     ("Sign-in service", _signin),
 ]
 

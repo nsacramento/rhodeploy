@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 _BASE = "https://aviationweather.gov/api/data"
 _HEADERS = {"User-Agent": "Rho/1.0 student-pilot-copilot"}
 _TIMEOUT = 12
-_RETRIES = 2
+_RETRIES = 3
 _CACHE_S = 120
 _cache = {}
 
@@ -26,7 +26,7 @@ def _get(endpoint, params):
     """
     GET one product; returns parsed JSON, or None when there is nothing to report (204).
 
-    A timeout, dropped connection or 429/5xx answer is retried once, then raised, so the
+    A timeout, dropped connection or 429/5xx answer is retried twice, then raised, so the
     caller can say "couldn't check" instead of treating silence as good news.
     Answers are reused for two minutes: both airports share the national products.
     """
@@ -37,7 +37,7 @@ def _get(endpoint, params):
     last_err = None
     for attempt in range(_RETRIES):
         if attempt:
-            time.sleep(1)
+            time.sleep(attempt)
         try:
             resp = requests.get(f"{_BASE}/{endpoint}", params={**params, "format": "json"},
                                 headers=_HEADERS, timeout=_TIMEOUT)

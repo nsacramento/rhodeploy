@@ -129,6 +129,16 @@ button[data-testid="baseButton-primary"]:hover {
     min-height: 100vh;
 }
 
+/* Second menu row: plain underlined tabs, so it reads as a level below the main menu */
+.st-key-subnav { margin-top: -0.35rem; border-bottom: 1px solid #cbd5e1; }
+.st-key-subnav [data-testid="stButtonGroup"] > div, .st-key-subnav [data-testid="stButtonGroup"] { gap: 0.35rem !important; }
+.st-key-subnav button { background: transparent !important; border: 0 !important; border-bottom: 3px solid transparent !important;
+    border-radius: 0 !important; margin: 0 !important; padding: 0.3rem 0.7rem !important; min-height: 44px; }
+.st-key-subnav button p { color: #475569 !important; font-weight: 500; }
+.st-key-subnav button:hover p { color: #0d2a4a !important; }
+.st-key-subnav button[kind="segmented_controlActive"], .st-key-subnav button[aria-checked="true"] { border-bottom-color: #15803d !important; }
+.st-key-subnav button[kind="segmented_controlActive"] p, .st-key-subnav button[aria-checked="true"] p { color: #0d2a4a !important; font-weight: 700; }
+
 /* Table */
 table { border-collapse: collapse; width: 100%; font-size: 12px; font-family: 'Inter', sans-serif; }
 th { background: #1a1a2e; color: white; padding: 6px 8px; text-align: center; font-weight: 500; }
@@ -192,6 +202,13 @@ td.cell-total-blank { background: #e2e8f0; color: #94a3b8; text-align: center; }
 
     /* Buttons — full width */
     [data-testid="stButton"] button { min-width: 100%; }
+    .st-key-gamebar [data-testid="stButton"] button { min-width: 0; }
+    .st-key-gamebar, .st-key-gamebar > div { flex-wrap: nowrap !important; }
+    .st-key-gamebar [data-testid="stElementContainer"], .st-key-gamebar [data-testid="stPopover"], .st-key-gamebar [data-testid="stLayoutWrapper"] { width: auto !important; min-width: 0 !important; flex: 0 1 auto !important; }
+
+    /* Main menu: five labels on one line */
+    .st-key-mainnav button { padding-left: 0.5rem !important; padding-right: 0.5rem !important; }
+    .st-key-mainnav button p { font-size: 0.86rem !important; white-space: nowrap; }
 }
 
 /* ═══ iPad mini portrait (481–820px) ══════════════════════════════════════ */
@@ -278,7 +295,9 @@ from rho.modules.airport import get_airports_by_state
 from rho.modules.my_files_ui import page_my_files
 from rho.modules.references import LINKS as REFERENCE_LINKS
 from rho.modules.cloud_builder import show_cloud_builder
+from rho.modules.airspace_game import show_airspace_game
 from rho.modules.metar_game import show_metar_game
+from rho.modules.signs_game import show_signs_game
 from rho.modules.sources import SOURCES, OFFICIAL, OTHER, check_all as check_sources
 from rho.modules.forms import blank_navlog_pdf, preflight_worksheet_pdf
 from rho.modules.visuals import get as get_visual
@@ -682,11 +701,7 @@ def _go_guest():
 
 
 def _render_landing():
-    st.markdown(
-        "<div class='rho-land'>Brief a flight with live weather and airspace, study procedures, and "
-        "learn weather with quick games.<br><b>No account needed to look around.</b></div>",
-        unsafe_allow_html=True,
-    )
+    st.markdown("<div style='height:0.9rem'></div>", unsafe_allow_html=True)
     st.button("Continue as guest", key="guest_go", type="primary", use_container_width=True, on_click=_go_guest)
     with st.container(key="auth_switch"):
         c1, c2 = st.columns(2)
@@ -753,6 +768,8 @@ def page_locked(page):
     title, what = ACCOUNT_PAGES[page]
     st.header(title)
     st.info(f"**{title} comes with a free account.** It {what}.")
+    if page == "logbook":
+        st.caption(LOG_NOTE)
     _signin_buttons(page)
     if page not in ("logbook", "skills", "my_files"):
         return
@@ -805,7 +822,7 @@ def page_home_guest():
     for col, key, label, text in (
         (c1, "preflight", "Plan a flight", "Live weather, airspace, TFRs, frequencies, a kneeboard and a nav log."),
         (c2, "procedures", "Study procedures", "Maneuvers, flows, emergencies and speeds, step by step."),
-        (c3, "games", "Play a game", "Build clouds, or decode a live weather report."),
+        (c3, "games", "Play a game", "Taxi a real airport, fly through airspace, decode weather, build clouds."),
     ):
         with col:
             if st.button(label, key=f"guest_{key}", type="primary", use_container_width=True):
@@ -816,7 +833,7 @@ def page_home_guest():
     st.markdown("**See what a free account adds**")
     c1, c2, c3 = st.columns(3)
     for col, key, label, text in (
-        (c1, "logbook", "Flight Log", "Every brief, decision and debrief, with your hours counted."),
+        (c1, "logbook", "Flight Log", "Every brief, decision and debrief, with your hours counted. For personal tracking only, not an official logbook."),
         (c2, "skills", "ACS Progress", "How ready you are for each checkride task."),
         (c3, "my_files", "My Files", "Your own checklists, notes and documents, private to you."),
     ):
@@ -850,10 +867,10 @@ def show_nav():
     # Five sections. A section with more than one page shows a second row.
     sections = [
         ("Home",     [("Home", "home")]),
-        ("Fly",      [("Pre-Flight Brief", "preflight"), ("Flight Log", "logbook"), ("Tools", "tools")]),
         ("Train",    [("Procedures", "procedures"), ("Techniques", "techniques"),
                       ("Games", "games"), ("References", "references")]),
-        ("Progress", [("ACS Skills", "skills")]),
+        ("Fly",      [("Pre-Flight Brief", "preflight"), ("Flight Log", "logbook"), ("Tools", "tools")]),
+        ("Skills Progress", [("ACS Skills", "skills")]),
         ("My Files", [("My Files", "my_files")]),
     ]
     if st.session_state.user_role == "instructor":
@@ -915,16 +932,18 @@ def show_nav():
         last[section] = page
 
     # Keys change with the page, so the highlight follows jumps made by buttons
-    picked = st.segmented_control("Sections", [name for name, _ in sections], default=section,
-                                  key=f"_nav_{page}", label_visibility="collapsed")
+    with st.container(key="mainnav"):
+        picked = st.segmented_control("Sections", [name for name, _ in sections], default=section,
+                                      key=f"_nav_{page}", label_visibility="collapsed")
     if picked and picked != section:
         _go(last.get(picked) or dict(sections)[picked][0][1])
 
     pages = dict(sections).get(section) or []
     if len(pages) > 1:
         label = next(lbl for lbl, k in pages if k == page)
-        sub = st.segmented_control("Pages", [lbl for lbl, _ in pages], default=label,
-                                   key=f"_subnav_{page}", label_visibility="collapsed")
+        with st.container(key="subnav"):
+            sub = st.segmented_control("Pages", [lbl for lbl, _ in pages], default=label,
+                                       key=f"_subnav_{page}", label_visibility="collapsed")
         if sub and sub != label:
             _go(dict(pages)[sub])
 
@@ -957,7 +976,8 @@ def show_nav():
                 st.session_state.current_page = "logbook"
                 st.rerun()
 
-    st.divider()
+    if len(pages) < 2:                 # the second row already draws a line
+        st.divider()
     return st.session_state.current_page
 
 
@@ -1006,6 +1026,7 @@ def page_home():
             st.metric("Requirements Met", f"{met_count} / {total_req}")
             pct_r = min(met_count / max(total_req, 1), 1.0)
             st.markdown(_progress_html(pct_r, "#f59e0b"), unsafe_allow_html=True)
+        st.caption("Hours come from your Flight Log. " + LOG_NOTE_SHORT)
     except Exception:
         pass
 
@@ -1738,7 +1759,7 @@ def _render_brief(brief, skill_warnings, comms_o, comms_d, aircraft_key=None, ta
     st.divider()
     st.subheader("Your Decision")
     if is_guest():
-        st.caption("Make the call, and Rho keeps this brief, your notes and the outcome in your Flight Log.")
+        st.caption("Make the call, and Rho keeps this brief, your notes and the outcome in your Flight Log. " + LOG_NOTE_SHORT)
         g1, g2 = st.columns(2)
         why = ("Save this decision", "Your go / no-go, this whole brief and your notes go into your Flight Log, "
                "so you and your instructor can look back at what you decided and why.")
@@ -1924,8 +1945,15 @@ def _parse_vis_fc(forecast):
 
 # ── Flight Log (combined logbook + debrief) ───────────────────────────────────
 
+# Shown wherever flights or hours are logged
+LOG_NOTE = ("**For personal tracking only.** This is not an FAA-approved or official pilot logbook. Keep your own logbook, "
+            "with your instructor's signatures and endorsements, for training, currency and your checkride.")
+LOG_NOTE_SHORT = "For personal tracking only. Not an FAA-approved or official logbook."
+
+
 def page_logbook():
     st.header("Flight Log")
+    st.info(LOG_NOTE)
 
     # ── Pending skills prompt ─────────────────────────────────────────────────
     if st.session_state.pending_skills_flight:
@@ -1993,6 +2021,7 @@ def page_logbook():
 
     # ── Part 61 Progress ──────────────────────────────────────────────────────
     st.subheader("Part 61.109 Progress")
+    st.caption(LOG_NOTE_SHORT + " Check your totals against your signed logbook.")
     try:
         prog = get_progress()
     except Exception as e:
@@ -2088,6 +2117,7 @@ def _render_complete_flight_form(flight):
             lessons  = st.text_area("Lessons learned", height=80)
         deb_notes = st.text_area("Additional notes", height=60)
 
+        st.caption(LOG_NOTE_SHORT)
         if st.form_submit_button("Complete Flight Log", type="primary", use_container_width=True):
             try:
                 uid = get_user_id()
@@ -3323,14 +3353,15 @@ def page_guide():
          "aeronautical experience requirements.",
          "After landing, go to **Fly > Flight Log**, find your active flight, and open the debrief form. "
          "Log actual flight time, conditions (day/night, hood, cross-country), takeoffs and landings, "
-         "and any notes. Rho updates your running Part 61.109 hour totals automatically."),
+         "and any notes. Rho updates your running Part 61.109 hour totals automatically. "
+         "This is for personal tracking only. It is not an FAA-approved or official logbook, so keep your signed one too."),
 
         ("05", "Log Your ACS Skills",
          "Tracks training progress task by task so you and your instructor can see where you are "
          "ready and where you still need work.",
          "After each flight, rate yourself on the ACS tasks you practiced — Normal Takeoff, "
          "Steep Turns, Short-Field Landing, and so on — using a 1–3 proficiency scale. "
-         "Open **Progress** to see the matrix: it shows every task across every flight as a color-coded grid. "
+         "Open **Skills Progress** to see the matrix: it shows every task across every flight as a color-coded grid. "
          "Your instructor can also leave independent ratings per flight via a connected instructor account, "
          "and Rho flags any gaps between your self-ratings and theirs."),
     ]
@@ -3383,8 +3414,8 @@ def page_guide():
         "Airport dropdowns load by US state — select a state first, then pick your airport from the list. "
         "Aircraft type is selected per flight at brief time, not fixed to your profile, since many students "
         "train in multiple aircraft. "
-        "The menu has five sections: Home, Fly (brief, flight log, tools), Train (procedures, techniques, references), "
-        "Progress (ACS skills), and My Files. Profile, this Guide, and Feedback are in the Account menu at the top right. "
+        "The menu has five sections: Home, Train (procedures, techniques, games, references), Fly (brief, flight log, tools), "
+        "Skills Progress (ACS skills), and My Files. Profile, this Guide, and Feedback are in the Account menu at the top right. "
         "Instructors connect to student accounts via an invite link generated in the Profile page. "
         "Weather (METAR, TAF, SIGMET, G-AIRMET, pilot reports) and TFRs are fetched live each time you generate a brief. You add winds aloft yourself from the official map."
     )
@@ -3649,9 +3680,12 @@ def page_references():
 
 
 GAMES = [
-    ("clouds", "Cloud Builder", "Mix height, air, lift and moisture, and see which cloud you get."),
-    ("metar", "Crack the METAR", "Decode a real weather report, one piece at a time."),
+    ("signs", "Airport Signs", "Taxi a real airport from the cockpit. Read the signs, one decision at a time.", "airport-signs"),
+    ("airspace", "Airspace", "Fly through real airspace and learn what each class needs, from 18,000 ft to the ground.", "airspace"),
+    ("metar", "Crack the METAR", "Decode real METARs, TAFs and pilot reports, one piece at a time.", "crack-the-metar"),
+    ("clouds", "Cloud Builder", "Mix height, air, lift and moisture, and see which cloud you get.", "cloud-builder"),
 ]
+SITE = "https://rhocopilot.com"
 
 
 def page_games():
@@ -3660,22 +3694,26 @@ def page_games():
     if game is None:
         st.header("Games")
         st.caption("Short games for the things that are hard to memorize. No account needed.")
-        for col, (key, title, what) in zip(st.columns(2), GAMES):
-            with col, st.container(border=True):
-                st.markdown(f"**{title}**")
-                st.caption(what)
-                if st.button("Play", key=f"play_{key}", type="primary", use_container_width=True):
-                    ss.game = key
-                    st.rerun()
+        for row in (GAMES[:2], GAMES[2:]):
+            for col, (key, title, what, _) in zip(st.columns(2), row):
+                with col, st.container(border=True):
+                    st.markdown(f"**{title}**")
+                    st.caption(what)
+                    if st.button("Play", key=f"play_{key}", type="primary", use_container_width=True):
+                        ss.game = key
+                        st.rerun()
+        with st.popover("Share this page"):
+            st.code(f"{SITE}/games", language=None)
         return
-    if st.button("All games", key="games_back"):
-        ss.game = None
-        st.rerun()
+    with st.container(horizontal=True, key="gamebar"):
+        if st.button("All games", key="games_back"):
+            ss.game = None
+            st.rerun()
+        with st.popover("Share"):
+            st.caption("Anyone can play with this link. No account needed.")
+            st.code(f"{SITE}/{game[3]}", language=None)
     st.header(game[1])
-    if game[0] == "clouds":
-        show_cloud_builder()
-    else:
-        show_metar_game(US_STATES)
+    {"signs": show_signs_game, "airspace": show_airspace_game, "clouds": show_cloud_builder, "metar": lambda: show_metar_game(US_STATES)}[game[0]]()
 
 
 def _render_source_check():
@@ -3824,6 +3862,38 @@ def _render_brief_techniques(brief, comms_o, comms_d, layouts):
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
+# Every page has its own address, so links can be shared and the Back button works.
+# (page, game) -> address. Rho draws the pages itself; Streamlit only handles the address.
+ADDRESSES = {("home", None): "", ("preflight", None): "preflight", ("logbook", None): "flight-log", ("tools", None): "tools",
+             ("procedures", None): "procedures", ("techniques", None): "techniques", ("references", None): "references",
+             ("skills", None): "skills-progress", ("my_files", None): "my-files", ("profile", None): "profile", ("guide", None): "guide",
+             ("sources", None): "data-sources", ("feedback", None): "feedback", ("instructor", None): "students",
+             ("games", None): "games", **{("games", g[0]): g[3] for g in GAMES}}
+
+
+def _sync_address():
+    """Keep the address bar and the open page in step. Whichever one changed wins."""
+    ss = st.session_state
+    pages = {}
+    for where, slug in ADDRESSES.items():
+        def show():
+            pass
+        show.__name__ = f"p_{slug.replace('-', '_') or 'home'}"
+        title = next((g[1] for g in GAMES if g[0] == where[1]), None) or {"home": "Student Pilot Co-Pilot"}.get(where[0], (slug or "home").replace("-", " ").title())
+        pages[where] = st.Page(show, title=f"Rho: {title}", icon=None, url_path=slug or "home", default=not slug)
+    now = st.navigation(list(pages.values()), position="hidden")
+    here = next(w for w, p in pages.items() if p is now or p.url_path == now.url_path)
+    if ss.get("_address") != here:                       # opened a link, or pressed Back
+        ss._address = here
+        ss.current_page, ss.game = here[0], here[1]
+        ss.lib_focus = None
+        return
+    want = (ss.current_page, ss.get("game") if ss.current_page == "games" else None)
+    if want != here and want in pages:                   # moved with a button inside Rho
+        ss._address = want
+        st.switch_page(pages[want])
+
+
 def main():
     ss = st.session_state
 
@@ -3832,6 +3902,7 @@ def main():
         st.header("Rho source check")
         _render_source_check()
         return
+    _sync_address()
 
     # ── Stay signed in: restore after a refresh, renew before it expires ──────
     if not ss.authenticated and not ss._restore_attempted:
@@ -3852,6 +3923,10 @@ def main():
         ss.auth_notice = "You were signed out. Please sign in again."
         ss._restore_attempted = True
         st.rerun()
+
+    # A shared link to the games goes straight in: no landing page
+    if not ss.authenticated and not ss.guest and not ss.auth_view and ss.current_page == "games" and not ss.get("_keep_cookie"):
+        ss.guest = True
 
     # The browser's copy always follows this session (empty once signed out)
     if ss.authenticated:

@@ -9,6 +9,7 @@ Go/no-go thresholds (VFR student pilot defaults):
 """
 
 import math
+import re
 from datetime import datetime, timezone
 
 from shapely.geometry import LineString, Point, Polygon
@@ -511,6 +512,11 @@ def _go_nogo(origin_assess, dest_assess, origin_icao="Origin", dest_icao="Destin
                 f"{MAX_XWIND_KT} kt student threshold. Check your aircraft's demonstrated crosswind.")
 
         # ── Present weather ───────────────────────────────────────────────────
+        body = (a.get("raw_metar") or "").split(" RMK")[0]
+        if re.search(r"\b(FEW|SCT|BKN|OVC|VV)\d{3}CB\b", body) and "TS" not in (a.get("wx_string") or "").upper():
+            add("CAUTION", "Thunderstorm cloud", icao, "thunderstorm cloud (CB) reported",
+                "The METAR lists a cumulonimbus (CB) at the field, even though no thunderstorm is reported yet. "
+                "Expect gusts, wind shear and lightning. Stay 20 nm from thunderstorms.")
         for level, ftype, short, detail in _wx_factors(a.get("wx_string")):
             add(level, ftype, icao, short, detail)
 

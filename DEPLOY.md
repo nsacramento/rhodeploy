@@ -79,3 +79,10 @@ streamlit run app.py
 - Frequencies now come only from the FAA (`comms.py`): each 28-day file is fetched automatically, and `rho/modules/faa_freqs.json.gz`
   is the copy used if that fails. This file exists only in `rho/modules/`. To refresh it: `python make_faa_freqs.py FRQ.csv`.
 - Games (Train > Games, no login): `cloud_builder.py`, `metar_game.py`, and their `_js.py` screens.
+- Every page has its own address (`ADDRESSES` in `app.py`), such as `/games`, `/airport-signs`, `/airspace`, `/crack-the-metar`.
+  Links to a game skip the landing page.
+- `taxi_map.py` + `signs_game.py`: FAA taxi maps, routes and signs. `airspace_game.py`: slices of FAA airspace, and `RULES`,
+  the one place the entry and weather requirements are written. `wx_code.py`: METAR remarks, TAFs, pilot reports, shorthand.
+  Saved copies for when the FAA doesn't answer live only in `rho/modules/`: `taxi_ksrq.json`, `airspace_ktpa.json`.
+- `source_check.py` runs every morning on GitHub (`.github/workflows/source-check.yml`) and emails you only if a source fails twice.
+  GitHub pauses scheduled runs after 60 days without a push. Restart it under Actions.

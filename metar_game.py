@@ -5,6 +5,7 @@ build_game() splits a raw report into pieces and writes a question for each one 
 understands. A piece it doesn't understand is shown and explained as "extra", never guessed.
 """
 
+import html
 import math
 import random
 import re
@@ -16,6 +17,7 @@ from rho.modules import weather
 from rho.modules.airport import get_airport_full
 from rho.modules.insights import _assess_wx, _derive_category, _go_nogo
 from rho.modules.magvar import mag_var_west
+from rho.modules import wx_code
 from rho.modules.metar_game_js import CSS, JS
 
 # Used only when the weather service can't be reached. Made up for practice.
@@ -263,7 +265,14 @@ def build_game(raw, name, icao, apt=None):
             q = _question(rng, "What do you do with this?", f"Set {p['inhg']} in the altimeter", [f"Expect a density altitude of {int(p['tok'][1:]):,} ft", f"Climb to {int(p['tok'][1:]):,} ft", f"Set {p['tok'][1:]} in the transponder"], "A is for altimeter: the pressure in inches of mercury. Put the point after the second digit.")
             plain.append(f"Altimeter {p['inhg']}.")
         elif k == "remarks":
-            note = "Remarks: extra detail, such as exact temperature, pressure trends and when rain started. A $ at the end means the station needs maintenance."
+            pieces.append({"tok": "RMK", "note": "Remarks start here: extra detail from the station.", "question": None})
+            found = wx_code.remarks(p["tok"][3:])
+            asks = [x for x in found if x["ask"]]
+            chosen = {id(x) for x in rng.sample(asks, min(3, len(asks)))}      # three is plenty: the rest are explained
+            for x in found:
+                a = x["ask"]
+                pieces.append({"tok": x["tok"], "note": x["note"] or f"{a[1]}. {a[3]}", "question": _question(rng, *a) if id(x) in chosen else None})
+            continue
         else:
             note = "An extra group that Rho doesn't decode. Look it up in the Aeronautical Information Manual, chapter 7."
         pieces.append({"tok": p["tok"], "note": note, "question": q})
@@ -291,7 +300,7 @@ def build_game(raw, name, icao, apt=None):
         finals.append({"q": "By Rho's student limits, what's the call at this airport?", "options": opts, "answer": ["GO", "CAUTION", "NO-GO"].index(rec),
                        "explain": ("Because of: " + "; ".join(why) + ". " if why else "Ceiling, visibility, wind and weather are all inside the limits. ")
                        + "The limits: 3,000 ft ceiling, 5 miles, 15 kt of wind, 10 kt of crosswind. A real decision also needs the forecast, TFRs, NOTAMs and your CFI's limits."})
-    return {"raw": raw, "pieces": pieces, "finals": finals, "plain": " ".join(plain)}
+    return {"raw": raw, "pieces": pieces, "finals": finals, "plain": " ".join(plain), "ceiling": ceiling, "vis": vis}
 
 
 # ── Choosing a report ─────────────────────────────────────────────────────────
@@ -320,53 +329,102 @@ def _component():
     return st.components.v2.component("rho_metar_game", css=CSS, js=JS)
 
 
-def _pick_random(states, level):
+def tafs_for(states):
+    rows = weather._get("taf", {"ids": ",".join("@" + s for s in states)}) or []
+    out = {}
+    for m in rows:
+        raw, icao = " ".join((m.get("rawTAF") or "").split()), m.get("icaoId") or ""
+        raw = raw if raw.startswith("TAF") else "TAF " + raw
+        if icao and wx_code.taf_ok(raw):
+            out[icao] = {"icao": icao, "name": re.sub(r", US$", "", m.get("name") or icao), "raw": raw, "time": time.time()}
+    return [out[k] for k in sorted(out)]
+
+
+_HUBS = ["KTPA", "KATL", "KORD", "KDEN", "KDFW", "KJFK", "KLAX", "KSEA", "KMIA", "KBOS", "KPHX", "KMSP"]
+
+
+def pireps_near(icao):
+    rows = weather._get("pirep", {"id": icao, "distance": 200}) or []
+    return [{"icao": icao, "name": f"near {icao}", "raw": " ".join(m["rawOb"].split()), "time": m.get("obsTime") or time.time()} for m in rows if wx_code.pirep_ok(m.get("rawOb") or "")]
+
+
+def _pick_random(states, level, kind="METAR"):
     """A random live report, or a practice one if the service doesn't answer."""
+    hard_fn = tricky if kind == "METAR" else wx_code.taf_tricky
     try:
-        rows = reports_for(random.sample(states, 4))
-        hard = [r for r in rows if tricky(r["raw"])]
-        easy = [r for r in rows if not tricky(r["raw"])]
-        rows = {"Easy": easy, "Challenging": hard}.get(level, rows) or rows
+        if kind == "PIREP":
+            rows = [r for h in random.sample(_HUBS, 2) for r in pireps_near(h)]
+        else:
+            rows = (reports_for if kind == "METAR" else tafs_for)(random.sample(states, 4))
+            pick = {"Easy": [r for r in rows if not hard_fn(r["raw"])], "Challenging": [r for r in rows if hard_fn(r["raw"])]}.get(level)
+            rows = pick or rows
         if rows:
             return random.choice(rows)
     except Exception as e:
-        print(f"[Rho] METAR game: no live reports: {e}")
-    raw, name = random.choice([p for p in PRACTICE if level == "Any" or tricky(p[0]) == (level == "Challenging")] or PRACTICE)
+        print(f"[Rho] METAR game: no live {kind}: {e}")
+    pool = {"METAR": PRACTICE, "TAF": wx_code.PRACTICE_TAF, "PIREP": wx_code.PRACTICE_PIREP}[kind]
+    raw, name = random.choice([p for p in pool if kind != "METAR" or level == "Any" or tricky(p[0]) == (level == "Challenging")] or pool)
     return {"icao": "KXYZ", "name": name, "raw": raw, "time": None}
+
+
+def _shorthand_page():
+    text = st.text_input("Search", placeholder="Try BR, tempo, or wind shear", key="mg_find")
+    groups = wx_code.find_shorthand(text)
+    if not groups:
+        st.info("Nothing matches. Try fewer letters.")
+    for group, rows in groups:
+        st.markdown(f"#### {group}")
+        st.markdown("<div style='display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:0 22px;'>" + "".join(
+            f"<div style='display:flex;gap:10px;padding:7px 2px;border-bottom:1px solid #dbe2ea;font-size:0.94rem;'><b style='font-family:ui-monospace,Menlo,monospace;min-width:74px;overflow-wrap:anywhere;'>{html.escape(a)}</b><span>{html.escape(b)}</span></div>"
+            for a, b in rows) + "</div>", unsafe_allow_html=True)
 
 
 def show_metar_game(states):
     ss = st.session_state
-    how = st.segmented_control("Report", ["Random", "Pick an airport"], default="Random", key="mg_how", label_visibility="collapsed") or "Random"
-    report = None
+    tabs = {"METAR": "METAR", "TAF": "TAF", "Pilot report": "PIREP", "Shorthand list": "LIST"}
+    kind = tabs[st.segmented_control("What to decode", list(tabs), default="METAR", key="mg_kind", label_visibility="collapsed") or "METAR"]
+    if kind == "LIST":
+        return _shorthand_page()
+    word = {"METAR": "report", "TAF": "forecast", "PIREP": "pilot report"}[kind]
+    how = "Random"
+    if kind != "PIREP":
+        how = st.segmented_control("Report", ["Random", "Pick an airport"], default="Random", key="mg_how", label_visibility="collapsed") or "Random"
     if how == "Random":
         c1, c2 = st.columns([2, 1], vertical_alignment="bottom")
-        level = c1.segmented_control("Level", ["Easy", "Any", "Challenging"], default="Any", key="mg_level") or "Any"
-        again = c2.button("New report", key="mg_new", type="primary", use_container_width=True)
-        if again or ss.get("mg_random") is None or ss.get("mg_random_level") != level:
-            with st.spinner("Finding a live report..."):
-                ss.mg_random, ss.mg_random_level = _pick_random(states, level), level
-        report = ss.mg_random
+        level = "Any"
+        if kind != "PIREP":
+            level = c1.segmented_control("Level", ["Easy", "Any", "Challenging"], default="Any", key="mg_level") or "Any"
+        else:
+            c1.caption("Real reports from pilots in the last couple of hours.")
+        again = c2.button(f"New {word}", key="mg_new", type="primary", use_container_width=True)
+        if again or ss.get(f"mg_random_{kind}") is None or ss.get(f"mg_level_{kind}") != level:
+            with st.spinner(f"Finding a live {word}..."):
+                ss[f"mg_random_{kind}"], ss[f"mg_level_{kind}"] = _pick_random(states, level, kind), level
+        report = ss[f"mg_random_{kind}"]
     else:
         c1, c2 = st.columns([1, 2])
         state = c1.selectbox("State", states, index=states.index("FL"), key="mg_state")
         try:
-            rows = reports_for([state])
+            rows = (reports_for if kind == "METAR" else tafs_for)([state])
         except Exception:
             st.warning("The weather service isn't answering right now. Try again in a minute, or play Random.")
             return
         if not rows:
-            st.info(f"No airports in {state} are sending complete reports right now. Try another state.")
+            st.info(f"No airports in {state} have a complete {word} right now. Try another state.")
             return
         labels = {f"{r['icao']}: {r['name']}": r for r in rows}
-        names = list(labels)
         default = next((i for i, r in enumerate(rows) if r["icao"] == "KSRQ"), 0)
-        report = labels[c2.selectbox("Airport with a live report", names, index=default, key=f"mg_apt_{state}")]
+        report = labels[c2.selectbox(f"Airport with a live {word}", list(labels), index=default, key=f"mg_apt_{kind}_{state}")]
 
     if report["time"]:
         age = max(0, int((time.time() - report["time"]) / 60))
-        st.caption(f"Live report from {report['name']}, {age} min old. This is a game, not a weather briefing.")
+        st.caption(f"Live {word} from {report['name']}{f', {age} min old' if kind == 'METAR' else ''}. This is a game, not a weather briefing." if kind != "PIREP" else f"Live pilot report {report['name']}, {age} min old. This is a game, not a weather briefing.")
     else:
-        st.caption("The weather service isn't answering, so this is a made-up practice report. Not real weather.")
-    game = build_game(report["raw"], report["name"], report["icao"], _airport(report["icao"]) if report["time"] else None)
-    _component()(data=game, key="metar_game")
+        st.caption(f"The weather service has nothing to show right now, so this is a made-up practice {word}. Not real weather.")
+    if kind == "TAF":
+        game = wx_code.build_taf(report["raw"], report["name"], lambda r: build_game(r, "", ""), _question, _derive_category)
+    elif kind == "PIREP":
+        game = wx_code.build_pirep(report["raw"], _question)
+    else:
+        game = build_game(report["raw"], report["name"], report["icao"], _airport(report["icao"]) if report["time"] else None)
+    _component()(data=game, key=f"metar_game_{kind}")
