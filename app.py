@@ -3686,6 +3686,8 @@ GAMES = [
     ("clouds", "Cloud Builder", "Mix height, air, lift and moisture, and see which cloud you get.", "cloud-builder"),
 ]
 SITE = "https://rhocopilot.com"
+GAME_NOTE = ("**For practice only.** These games are not official study material for any FAA knowledge test, checkride or other exam, and they can contain mistakes. "
+             "Study from current FAA publications and charts, and with your instructor.")
 
 
 def page_games():
@@ -3694,6 +3696,7 @@ def page_games():
     if game is None:
         st.header("Games")
         st.caption("Short games for the things that are hard to memorize. No account needed.")
+        st.info(GAME_NOTE)
         for row in (GAMES[:2], GAMES[2:]):
             for col, (key, title, what, _) in zip(st.columns(2), row):
                 with col, st.container(border=True):
@@ -3714,6 +3717,8 @@ def page_games():
             st.code(f"{SITE}/{game[3]}", language=None)
     st.header(game[1])
     {"signs": show_signs_game, "airspace": show_airspace_game, "clouds": show_cloud_builder, "metar": lambda: show_metar_game(US_STATES)}[game[0]]()
+    st.divider()
+    st.caption(GAME_NOTE)
 
 
 def _render_source_check():

@@ -36,6 +36,41 @@ def _short(r):
     return r.lstrip("0")                    # US signs and speech drop the leading zero
 
 
+def _lead(piece, gate, neighbor):
+    """Heading of the painted line as it enters this piece through a gate."""
+    if neighbor is not None:
+        far = [q for q in list(neighbor.links.values()) + list(neighbor.rwy.values()) if _dist(q, gate) > 12]
+        if len(far) == 1 or (far and len(neighbor.links) == 2):
+            return _hdg(min(far, key=lambda q: _dist(q, gate)), gate)
+    c = piece.poly.representative_point()
+    return _hdg(gate, (c.x, c.y))
+
+
+def _curve(a, ha, b, hb):
+    """A smooth curve from a to b that starts along ha and ends against hb."""
+    k = _dist(a, b) * 0.4
+    p1 = (a[0] + math.sin(math.radians(ha)) * k, a[1] + math.cos(math.radians(ha)) * k)
+    p2 = (b[0] + math.sin(math.radians(hb)) * k, b[1] + math.cos(math.radians(hb)) * k)
+    n = max(4, int(_dist(a, b) / 5))
+    out = []
+    for i in range(n + 1):
+        t = i / n
+        c = ((1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t * t, t ** 3)
+        out.append(tuple(sum(w * q[j] for w, q in zip(c, (a, p1, p2, b))) for j in (0, 1)))
+    return out
+
+
+def _paint(field, piece, a, b):
+    """The painted centerline between two gates of a piece: straight or bending with a taxiway, curved across a junction."""
+    def owner(g):
+        return next((field.pieces[j] for j, pt in piece.links.items() if pt == g), None)
+    if len(piece.links) + len(piece.rwy) <= 2:
+        return smooth(_midline(piece.poly, a, b), step=9)
+    if a not in piece.links.values() and a not in piece.rwy.values():      # starting on the ramp
+        return smooth([a, b], step=9)
+    return _curve(a, _lead(piece, a, owner(a)), b, _lead(piece, b, owner(b)))
+
+
 def _names(field, route):
     """The taxiway name you're on for each step of the route."""
     ps, out = [field.pieces[s["piece"]] for s in route], []
@@ -108,33 +143,54 @@ def build_mission(field, start, end_id, tower=True, ctaf=None, seed=0):
     crossings = [s["cross"] for s in route if s["cross"] is not None]
 
     # ── The path the airplane drives ──────────────────────────────────────────
-    pts = []
-    for s in route:
-        pts += _midline(field.pieces[s["piece"]].poly, s["in"], s["out"])[0 if not pts else 1:]
+    pts, marks = [], []                                      # marks: where each piece begins, as an index into pts
+    for i, s in enumerate(route):
+        p = field.pieces[s["piece"]]
+        leg = _paint(field, p, s["in"], s["out"])            # the airplane follows the same lines that are painted
+        marks.append(max(0, len(pts) - 1))
+        pts += leg[0 if not pts else 1:]
         if s["cross"] is not None:
-            pts.append(field.cross[s["piece"]][route[route.index(s) + 1]["piece"]][2])
-    pts = [p for i, p in enumerate(pts) if i == 0 or _dist(p, pts[i - 1]) > 0.5]
-    path = smooth(pts)
+            pts.append(field.cross[s["piece"]][route[i + 1]["piece"]][2])
+    line = LineString(smooth(pts, reach=4.0, slack=0.4))
+    n_pts = max(2, round(line.length / 3))
+    path = [line.interpolate(i / n_pts, normalized=True).coords[0] for i in range(n_pts + 1)]      # evenly spaced: the screen counts on it
     line = LineString(path)
-    mark = [0.0]
+    raw_at = [0.0]
+    for a, b in zip(pts, pts[1:]):
+        raw_at.append(raw_at[-1] + _dist(a, b))
+    path_at = [0.0]
+    for a, b in zip(path, path[1:]):
+        path_at.append(path_at[-1] + _dist(a, b))
+    scale = path_at[-1] / raw_at[-1]
 
-    def along(pt):
-        """Distance along the path, never going backwards."""
-        lo = mark[0]
-        best = min((i for i in range(len(path)) if i * line.length / (len(path) - 1) >= lo - 1), key=lambda i: _dist(path[i], pt), default=len(path) - 1)
-        mark[0] = best * line.length / (len(path) - 1)
-        return mark[0]
+    def along(pt, i):
+        """Distance along the path to a point on piece i. Only looks near that piece, so it can't jump ahead."""
+        lo = raw_at[marks[i]] * scale - 30
+        hi = (raw_at[marks[i + 1]] if i + 1 < len(marks) else raw_at[-1]) * scale + 30
+        near_ = [j for j, d in enumerate(path_at) if lo <= d <= hi] or [len(path) - 1]
+        return path_at[min(near_, key=lambda j: _dist(path[j], pt))]
 
     ground = "Ground" if tower else None
     cs = "Skyhawk one two three"
     end_say = say_runway(end_id)
-    holds_txt = "".join(f" Hold short of runway {say_runway(field.runways[k]['ends'][1]['id'])}." for k in crossings[:1])
+    route_say = ", ".join(say_taxiway(v) for v in via)
+    hold = ""
+    if crossings:
+        first_x = next(i for i, s in enumerate(route) if s["cross"] is not None)
+        hold = f"hold short of runway {say_runway(field.runways[crossings[0]]['ends'][1]['id'])} at {say_taxiway(names[first_x])}"
     if tower:
-        clearance = f"{cs}, runway {end_say}, taxi via {', '.join(say_taxiway(v) for v in via)}.{holds_txt}"
-        radio = {"who": "Ground control", "text": clearance}
-        first = _ask(rng, "What do you read back?", f"\u201cRunway {end_say}, taxi via {', '.join(say_taxiway(v) for v in via[:2])}{'...' if len(via) > 2 else ''}{', hold short of runway ' + say_runway(field.runways[crossings[0]]['ends'][1]['id']) if crossings else ''}, {cs}\u201d",
-                     ["\u201cRoger\u201d", f"\u201c{cs}, taxiing\u201d", "Nothing. Just start moving"],
-                     "Always read back the runway and any hold short instruction, with your call sign. Write the route down, then check it on the map before you move.")
+        radio = {"who": "Ground control", "text": f"{cs}, runway {end_say}, taxi via {route_say}{', ' + hold if hold else ''}."}
+        flip = say_runway(next(e["id"] for r in field.runways for e in r["ends"] if e["rwy"] == goal_k and e["id"] != end_id))
+        tail = f", {hold}" if hold else ""
+        right = f"\u201cRunway {end_say}, taxi via {route_say}{tail}, {cs}.\u201d"
+        whys = {f"\u201cRunway {flip}, taxi via {route_say}{tail}, {cs}.\u201d": "That's the other end of the runway. Listen for the runway number first."}
+        if hold:
+            whys[f"\u201cRunway {end_say}, taxi via {route_say}, {cs}.\u201d"] = "The hold short is missing. Ground must hear you say it, and will ask again until you do."
+        if len(via) > 1:
+            mixed = ", ".join(say_taxiway(v) for v in [via[1], via[0]] + via[2:])
+            whys[f"\u201cRunway {end_say}, taxi via {mixed}{tail}, {cs}.\u201d"] = "Two taxiways are swapped. Write the route down as you hear it."
+        whys[f"\u201cRoger, taxi via {route_say}{tail}, {cs}.\u201d"] = "The runway is missing. Always read back the runway you were given."
+        first = _ask(rng, "What do you read back?", right, list(whys), "Read back the runway, the route and every hold short, with your call sign. Then check the route on the map before you move.", whys)
     else:
         radio = {"who": "Your plan", "text": f"No control tower here. You plan to taxi to runway {_short(end_id)} via {', '.join(via)}, and say so on the radio."}
         first = _ask(rng, "No tower is working here. Who clears you to taxi?", "Nobody. You look out, give way, and announce what you're doing", ["Ground control", "The nearest approach control", "The FBO at the ramp"],
@@ -147,9 +203,10 @@ def build_mission(field, start, end_id, tower=True, ctaf=None, seed=0):
     for i, s in enumerate(route):
         p, cur = field.pieces[s["piece"]], names[i]
         prev_name = names[i - 1] if i else cur
-        s_in = along(s["in"])
+        s_in = along(s["in"], i)
         if i and len(p.links) + len(p.rwy) > 2 and i + 1 < len(route):
-            inbound = _hdg(path[max(0, int((s_in - 30) / line.length * (len(path) - 1)))], s["in"])
+            back = [q for q, d in zip(path, path_at) if d <= max(3.0, s_in - 30)][-1]
+            inbound = _hdg(back, s["in"]) if _dist(back, s["in"]) > 4 else _hdg(path[0], path[min(4, len(path) - 1)])
             c = p.poly.representative_point()
             exits = {}
             for j, pt in p.links.items():
@@ -202,7 +259,7 @@ def build_mission(field, start, end_id, tower=True, ctaf=None, seed=0):
         if s["cross"] is not None or i + 1 == len(route):
             k = s["cross"] if s["cross"] is not None else goal_k
             hp = _hold_point(p, k, s["in"] if _dist(s["in"], p.rwy[k]) > 8 else None) or (s["in"], _hdg(s["in"], s["out"]))
-            at_hold = max(0.0, along(hp[0]))
+            at_hold = along(hp[0], i)
             red = _rwy_sign(field, k, hp[0], hp[1])
             rid = "/".join(_short(e["id"]) for e in field.runways[k]["ends"])
             final = s["cross"] is None
@@ -218,8 +275,9 @@ def build_mission(field, start, end_id, tower=True, ctaf=None, seed=0):
                          f"Red signs mean stop: a runway is ahead. The solid lines are on your side, so you {'need a clearance for every single runway you cross' if tower else 'stop, look both ways, and announce first'}.")
                 q.update(s=stop_s, title=f"Hold short, runway {rid}", signs=pair, radio=None)
                 stops.append(q)
-                q2 = (_ask(rng, "What do you do first?", f"Read it back, look both ways, then cross without stopping", ["Cross right away, then answer", "Say \u201croger\u201d and cross", "Cross halfway and look for traffic from the middle"],
-                           f"Read back \u201ccross runway {say}\u201d with your call sign. Check the final approach and the runway itself, lights on, and don't stop until you're across.") if tower else
+                q2 = (_ask(rng, "What do you say, and then do?", f"\u201cCross runway {say} at {say_taxiway(cur)}, {cs}.\u201d Look both ways, then cross without stopping",
+                           [f"\u201cRoger, {cs}.\u201d Look both ways, then cross without stopping", f"\u201cCross runway {say} at {say_taxiway(cur)}, {cs}.\u201d Stop halfway to look for traffic", f"\u201cHold short of runway {say} at {say_taxiway(cur)}, {cs}.\u201d Stay where you are"],
+                           f"Say back the crossing and the runway, with your call sign. \u201cRoger\u201d isn't enough. Check the final approach and the runway itself, lights on, and don't stop until you're across.") if tower else
                       _ask(rng, "The runway and final are clear. What next?", f"Announce that you're crossing runway {rid}, then cross without stopping", ["Cross quietly, since nobody is there", "Wait for someone to clear you", "Turn onto the runway and taxi along it"],
                            "Say where you are and what you're doing, look again, and keep moving until you're across."))
                 q2.update(s=stop_s, title=f"Crossing runway {rid}", signs=pair, radio={"who": "Ground control", "text": f"{cs}, cross runway {say} at {say_taxiway(cur)}."} if tower else None)
@@ -230,7 +288,7 @@ def build_mission(field, start, end_id, tower=True, ctaf=None, seed=0):
                     if nh:
                         q3 = _ask(rng, "You've crossed. When are you clear of the runway?", "When every part of the airplane is past the lines, tail included", ["As soon as the nose leaves the runway", "When the wheels touch the dashed lines", "When you turn onto the next taxiway"],
                                   "Coming off a runway, the dashed lines are on your side, so you may cross them. You're only clear once the whole airplane is past all four.")
-                        q3.update(s=max(stop_s + 5, along(nh[0]) - 12), title="Leaving the runway", signs=[], radio=None)
+                        q3.update(s=max(stop_s + 5, along(nh[0], i + 1) - 12), title="Leaving the runway", signs=[], radio=None)
                         stops.append(q3)
                 asked_cross += 1
             else:
@@ -238,11 +296,17 @@ def build_mission(field, start, end_id, tower=True, ctaf=None, seed=0):
                          ("Only one number is shown because this is the start of the runway. " if "-" not in red else "The two numbers match the two directions: each runway end is on the side its number is on. ") + "White on red always means: don't pass without permission.")
                 q.update(s=stop_s, title=f"Runway {_short(end_id)}", signs=pair, radio=None)
                 stops.append(q)
+                if tower:
+                    other = say_runway(next(e["id"] for e in field.runways[k]["ends"] if e["id"] != end_id))
+                    q = _ask(rng, "What do you read back?", f"\u201cRunway {end_say}, line up and wait, {cs}.\u201d", [f"\u201cRunway {end_say}, cleared for takeoff, {cs}.\u201d", f"\u201cRunway {other}, line up and wait, {cs}.\u201d", f"\u201cRoger, lining up, {cs}.\u201d"],
+                             "Say the runway, the exact instruction and your call sign.")
+                    q.update(s=stop_s, title=f"Runway {_short(end_id)}", signs=pair, radio={"who": "Tower", "text": f"{cs}, runway {end_say}, line up and wait."})
+                    stops.append(q)
                 q = (_ask(rng, "What are you allowed to do?", "Taxi onto the runway, line up, and wait for a takeoff clearance", ["Take off when you're ready", "Stay behind the lines until the runway is clear", "Cross the runway and hold on the other side"],
                           "\u201cLine up and wait\u201d puts you on the runway, but it is not a takeoff clearance. Read it back with the runway number.") if tower else
                      _ask(rng, "Your run-up is done. Before you go?", "Check final and the runway, announce, then take off", ["Wait for a takeoff clearance", "Go quickly, before anyone calls", "Announce once you're in the air"],
                           "Look for traffic on final, on the runway and in the pattern, announce, and look again as you roll."))
-                q.update(s=stop_s, title=f"Runway {_short(end_id)}", signs=pair, radio={"who": "Tower", "text": f"{cs}, runway {end_say}, line up and wait."} if tower else None)
+                q.update(s=stop_s, title=f"Runway {_short(end_id)}", signs=pair, radio=None)
                 stops.append(q)
     if len(straights) > 3:                                  # keep the turns, not ten "go straight"s
         drop = {id(q) for q in rng.sample(straights, len(straights) - 3)}
@@ -261,11 +325,17 @@ def build_mission(field, start, end_id, tower=True, ctaf=None, seed=0):
         if p.poly.distance(line) > 260:
             continue
         near.append(r1(p.poly.exterior.coords[:-1]))
-        gates = list(p.links.values()) + list(p.rwy.values())
+        gates = [(pt, field.pieces[j]) for j, pt in p.links.items()] + [(pt, None) for pt in p.rwy.values()]
         for a in range(len(gates)):
             for b in range(a + 1, len(gates)):
-                if _dist(gates[a], gates[b]) > 6 and len(lines) < 900:
-                    lines.append(r1(smooth(_midline(p.poly, gates[a], gates[b], 3), step=12, rounds=2)))
+                (ga, qa), (gb, qb) = gates[a], gates[b]
+                if _dist(ga, gb) < 6 or len(lines) > 900:
+                    continue
+                if len(gates) > 2 and abs(turn(_lead(p, ga, qa), (_lead(p, gb, qb) + 180) % 360)) > 125:
+                    continue                            # nobody paints a line for a U-turn
+                lines.append(r1(_paint(field, p, ga, gb)))
+        for k, x, y in field.cross.get(p.i, {}).values():
+            lines.append(r1([x, y]))
         for k in p.rwy:
             src = on_route.get(p.i)
             hp = _hold_point(p, k, src["in"] if src and _dist(src["in"], p.rwy[k]) > 8 else None)
@@ -274,8 +344,8 @@ def build_mission(field, start, end_id, tower=True, ctaf=None, seed=0):
                                                       (hp[0][0] + 60 * math.cos(math.radians(hp[1])), hp[0][1] - 60 * math.sin(math.radians(hp[1])))]))
                 part = min((g for g in getattr(cut, "geoms", [cut]) if g.length > 1), key=lambda g: g.distance(Point(hp[0])), default=None)
                 holds.append([round(hp[0][0], 1), round(hp[0][1], 1), round(hp[1]), round(min(34, part.length if part is not None else 16), 1)])
-    return {"id": f"{field.icao}{start}{end_id}{seed}", "airport": f"{field.name} ({field.icao})" if field.name != field.icao else field.icao, "runway": _short(end_id), "via": via, "tower": tower,
-            "path": r1(path), "len": round(line.length, 1), "stops": [{**q, "s": round(q["s"], 1)} for q in stops], "near": near, "lines": lines, "holds": holds,
+    return {"id": f"{field.icao}{start}{end_id}{seed}", "airport": f"{taxi_map.airport_names().get(field.icao, field.name).split(' (')[0].rsplit(',', 1)[0]} ({field.icao})", "runway": _short(end_id), "via": via, "tower": tower,
+            "path": [[round(x, 2), round(y, 2)] for x, y in path], "len": round(line.length, 1), "stops": [{**q, "s": round(q["s"], 1)} for q in stops], "near": near, "lines": lines, "holds": holds,
             "map": [["/".join(p.names), r1(p.poly.simplify(1.5).exterior.coords[:-1])] for p in field.pieces],
             "rwys": [{"poly": r1(r["poly"].simplify(1).exterior.coords[:-1]), "a": r1([r["a"]])[0], "b": r1([r["b"]])[0], "ids": [_short(e["id"]) for e in r["ends"]], "w": round(r["width"], 1)} for r in field.runways],
             "hot": field.hot}
@@ -360,7 +430,7 @@ def show_signs_game():
         codes = []
     codes = [c for c in taxi_map.FEATURED if not codes or c in codes] + [c for c in codes if c not in taxi_map.FEATURED]
     c1, c2, c3 = st.columns([2, 1, 1], vertical_alignment="bottom")
-    icao = c1.selectbox("Airport", codes, key="sg_apt", help="Airports with an official FAA taxi map. Type a code to search.")
+    icao = c1.selectbox("Airport", codes, format_func=taxi_map.label, key="sg_apt", help="Airports with an official FAA taxi map. Type a name or a code to search.")
     live = True
     try:
         with st.spinner("Loading the FAA's taxi map..."):

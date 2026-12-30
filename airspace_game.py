@@ -15,7 +15,7 @@ import re
 
 import requests
 import streamlit as st
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Point, Polygon
 
 from rho.modules import taxi_map
 from rho.modules.airport import get_airport
@@ -26,6 +26,7 @@ _URL = "https://services6.arcgis.com/ssFJjBXIUyZDrSYZ/arcgis/rest/services/Class
 _BUNDLED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "airspace_ktpa.json")
 FEATURED = ["KTPA", "KSRQ", "KSPG", "KMCO", "KMIA", "KATL", "KCLT", "KBOS", "KJFK", "KDCA", "KORD", "KDFW", "KDEN", "KPHX", "KLAS", "KLAX", "KSFO", "KSEA"]
 HALF_NM = 30
+REACH_NM = 26          # how far from the airport a checkride spot can be
 TOP = 19500
 
 _152 = "500 ft below, 1,000 ft above, 2,000 ft to the side"
@@ -56,7 +57,7 @@ _RANK = "GEDCBA"
 
 def fetch(lat, lon):
     """Raw airspace shapes around a point: [[class, name, floor, floor code, top, rings]]"""
-    d = (HALF_NM + 4) / 60
+    d = (REACH_NM + 18) / 60
     k = max(0.3, math.cos(math.radians(lat)))
     r = requests.get(_URL, params={"where": "CLASS IN ('B','C','D','E')", "geometry": f"{lon - d / k},{lat - d},{lon + d / k},{lat + d}", "geometryType": "esriGeometryEnvelope", "inSR": 4326, "outSR": 4326,
                                    "outFields": "NAME,CLASS,LOWER_VAL,LOWER_CODE,UPPER_VAL", "returnGeometry": "true", "maxAllowableOffset": 0.002, "geometryPrecision": 4, "f": "json"},
@@ -91,13 +92,10 @@ def _shape(rings, lat, lon):
     return g
 
 
-def slice_airspace(rows, lat, lon, elev, track=None):
-    """
-    Cut along a track through (lat, lon). Without a track, picks the one that crosses the most.
-    {"track", "cells": [{"x0", "x1", "col": [{"cls", "key", "lo", "hi", "name"}] ground up}]}   (x in NM, heights in ft MSL)
-    """
+def _shapes(rows, lat, lon, elev):
+    """[(class, name, floor, ceiling, shape)] in NM around a point, heights in ft MSL."""
     ground = max(0, int(elev or 0))
-    shapes = []
+    out = []
     for cls, name, lo, code, hi, rings in rows:
         g = _shape(rings, lat, lon)
         if g is None or g.is_empty:
@@ -106,11 +104,39 @@ def slice_airspace(rows, lat, lon, elev, track=None):
         lo = ground if lo <= 0 else ground + lo if str(code).upper() in ("SFC", "AGL") else lo
         hi = 18000 if hi is None or hi <= 0 else min(18000, float(hi))
         if hi > lo:
-            shapes.append((cls, _plain(name), int(lo), int(hi), g))
+            out.append((cls, _plain(name), int(lo), int(hi), g))
+    return out
+
+
+def _column(here, ground):
+    """Layers from the ground up at one place. here: [(class, name, floor, ceiling)] of every shape over it."""
+    floor = min([sp[2] for sp in here if sp[0] == "E"], default=ground + 1200)
+    here = [sp for sp in here if sp[0] != "E"]
+    cuts = sorted({ground, 10000, 18000, TOP, max(ground, floor), ground + 1200} | {h for sp in here for h in sp[2:4]})
+    col = []
+    for lo, hi in zip(cuts, cuts[1:]):
+        mid = (lo + hi) / 2
+        top = max([sp for sp in here if sp[2] <= mid < sp[3]], key=lambda sp: _RANK.index(sp[0]), default=None)
+        cls, name = ("A", "") if mid >= 18000 else (top[0], top[1]) if top else ("E", "") if mid >= floor else ("G", "")
+        key = "EH" if cls == "E" and mid >= 10000 else "GH" if cls == "G" and mid > ground + 1200 else cls
+        if col and (col[-1]["key"], col[-1]["name"]) == (key, name):
+            col[-1]["hi"] = hi
+        else:
+            col.append({"cls": cls, "key": key, "lo": lo, "hi": hi, "name": name})
+    return col
+
+
+def slice_airspace(rows, lat, lon, elev, track=None, half=HALF_NM):
+    """
+    Cut along a track through (lat, lon). Without a track, picks the one that crosses the most.
+    {"track", "cells": [{"x0", "x1", "col": [{"cls", "key", "lo", "hi", "name"}] ground up}]}   (x in NM, heights in ft MSL)
+    """
+    ground = max(0, int(elev or 0))
+    shapes = _shapes(rows, lat, lon, elev)
 
     def cut(deg):
         s, c = math.sin(math.radians(deg)), math.cos(math.radians(deg))
-        line = LineString([(-HALF_NM * s, -HALF_NM * c), (HALF_NM * s, HALF_NM * c)])
+        line = LineString([(-half * s, -half * c), (half * s, half * c)])
         spans = []
         for cls, name, lo, hi, g in shapes:
             part = g.intersection(line)
@@ -123,34 +149,63 @@ def slice_airspace(rows, lat, lon, elev, track=None):
     options = [track] if track is not None else list(range(0, 180, 15))
     best = max(options, key=lambda d: (len({x[2] for x in cut(d)}), len({x[2:4] for x in cut(d) if x[2] != "E"}), len(cut(d))))
     spans = cut(best)
-    xs = sorted({-HALF_NM, HALF_NM} | {x for sp in spans for x in sp[:2]})
+    xs = sorted({-half, half} | {x for sp in spans for x in sp[:2]})
     keep = [xs[0]]
     for x in xs[1:]:                         # slivers under 0.3 NM are map noise
         if x - keep[-1] >= 0.3:
             keep.append(x)
-    keep[-1] = HALF_NM
+    keep[-1] = half
     cells = []
     for x0, x1 in zip(keep, keep[1:]):
         m = (x0 + x1) / 2
-        here = [sp for sp in spans if sp[0] <= m <= sp[1]]
-        floor = min([sp[4] for sp in here if sp[2] == "E"], default=ground + 1200)
-        here = [sp for sp in here if sp[2] != "E"]
-        cuts = sorted({ground, 10000, 18000, TOP, max(ground, floor), ground + 1200} | {h for sp in here for h in sp[4:6]})
-        col = []
-        for lo, hi in zip(cuts, cuts[1:]):
-            mid = (lo + hi) / 2
-            top = max([sp for sp in here if sp[4] <= mid < sp[5]], key=lambda sp: _RANK.index(sp[2]), default=None)
-            cls, name = ("A", "") if mid >= 18000 else (top[2], top[3]) if top else ("E", "") if mid >= floor else ("G", "")
-            key = "EH" if cls == "E" and mid >= 10000 else "GH" if cls == "G" and mid > ground + 1200 else cls
-            if col and (col[-1]["key"], col[-1]["name"]) == (key, name):
-                col[-1]["hi"] = hi
-            else:
-                col.append({"cls": cls, "key": key, "lo": lo, "hi": hi, "name": name})
+        col = _column([sp[2:] for sp in spans if sp[0] <= m <= sp[1]], ground)
         if cells and cells[-1]["col"] == col:
             cells[-1]["x1"] = x1
         else:
             cells.append({"x0": x0, "x1": x1, "col": col})
     return {"track": best, "cells": cells}
+
+
+# ── A spot on the chart ───────────────────────────────────────────────────────
+
+def spot_column(shapes, x, y, ground):
+    p = Point(x, y)
+    return _column([sp[:4] for sp in shapes if sp[4].covers(p)], ground)
+
+
+def random_spot(shapes, ground, rng):
+    """
+    Anywhere within reach, not only over airports. Every kind of layer stack is equally likely,
+    so simple spots (just E and G) come up as often as the middle of a Class B.
+    """
+    kinds = {}
+    for _ in range(140):
+        d, a = REACH_NM * math.sqrt(rng.random()), rng.uniform(0, 2 * math.pi)
+        x, y = d * math.sin(a), d * math.cos(a)
+        edge = min((sp[4].boundary.distance(Point(x, y)) for sp in shapes if sp[0] != "E" or sp[2] <= ground + 700), default=9)
+        if edge > 1.2:                        # not so close to a line that it's hard to tell
+            kinds.setdefault(tuple(l["key"] for l in spot_column(shapes, x, y, ground)), []).append((x, y))
+    return rng.choice(kinds[rng.choice(sorted(kinds))]) if kinds else (0.0, 0.0)
+
+
+_WINDS = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"]
+
+
+def chart_lines(shapes, ground):
+    """The same lines a sectional draws, for the plain view: [kind, label, label spot, outlines]"""
+    out = []
+    for cls, name, lo, hi, g in shapes:
+        kind = cls if cls != "E" else "E0" if lo <= ground else "E7" if lo == ground + 700 else None
+        if kind is None:
+            continue
+        f = "SFC" if lo <= ground else f"{lo / 100:g}"
+        label = {"B": f"{hi / 100:g}/{f}", "C": f"{hi / 100:g}/{f}", "D": f"[{hi / 100:g}]"}.get(kind, "")
+        g = g.simplify(0.08)
+        parts = [p for p in getattr(g, "geoms", [g]) if p.geom_type == "Polygon" and p.area > 0.3]
+        if parts:
+            c = max(parts, key=lambda p: p.area).representative_point()
+            out.append([kind, label, [round(c.x, 1), round(c.y, 1)], [[[round(x, 2), round(y, 2)] for x, y in ring.coords] for p in parts for ring in (p.exterior, *p.interiors)]])
+    return out
 
 
 # ── The checkride drill ───────────────────────────────────────────────────────
@@ -185,12 +240,9 @@ def weather_question(rng, key, night=False):
     return {**_opts(rng, r[when], pool), "explain": tip}
 
 
-def build_drill(cells, ground, place, night, rng):
+def build_drill(col, where, ground, night, rng):
     """One spot, from 18,000 ft to the ground: a question for each layer, then the full answer."""
-    rich = sorted(cells, key=lambda c: -len({l["cls"] for l in c["col"]}) - len(c["col"]) / 10)
-    cell = rng.choice(rich[:max(1, min(4, len(rich)))])
-    x = (cell["x0"] + cell["x1"]) / 2
-    layers = list(reversed(cell["col"]))
+    layers = list(reversed(col))
     qs = []
     for i, l in enumerate(layers):
         r = RULES[l["key"]]
@@ -205,36 +257,42 @@ def build_drill(cells, ground, place, night, rng):
             lower = [ll for ll in layers[i + 1:]] or [None]
             wrong = [f"Class {others[0]}, {top} down to {_alt(l['lo'], ground)}", f"Class {others[1]}, {top} down to {_alt(l['lo'], ground)}",
                      f"{base}, {top} down to {_alt(lower[0]['lo'], ground)}" if lower[0] and l["lo"] > ground else f"Class {others[2]}, {top} down to the ground"]
-        why = {"A": "It covers the whole country from 18,000 ft MSL.", "EH": "Class E is what's left between other airspace and 18,000 ft.",
-               "E": "Class E fills the space down to where Class G, or another airspace, begins." if l["lo"] > ground else "Here Class E goes all the way to the ground (a dashed magenta line on the chart).",
-               "G": "Under the magenta shading on a chart, Class G stops at 700 ft AGL. Elsewhere it's usually 1,200 ft AGL."}.get(l["key"], f"{l['name']} {base}: on the chart it's shown as " + {"B": "solid blue lines", "C": "solid magenta lines", "D": "a dashed blue line"}.get(l["cls"], "part of the background") + ", with its ceiling and floor printed in hundreds of feet.")
+        lo_, hi_ = "SFC" if l["lo"] <= ground else f"{l['lo'] / 100:g}", f"{l['hi'] / 100:g}"
+        why = {"A": "Class A isn't drawn on the chart. It covers the whole country from 18,000 ft MSL.",
+               "EH": "It isn't labeled on the chart. Class E is what's left between everything else and 18,000 ft. Say this part separately, because the weather rules change at 10,000 ft.",
+               "E": ("No label, so it's Class E, down to where the next airspace starts." if l["lo"] > ground + 1200 else "Inside the soft magenta shading, Class E starts at 700 ft above the ground." if l["lo"] == ground + 700
+                     else "Outside the magenta shading, Class E usually starts at 1,200 ft above the ground." if l["lo"] == ground + 1200 else "Here Class E sits just above the next airspace down." if l["lo"] > ground else "A dashed magenta line means Class E goes all the way to the ground."),
+               "G": "What's left at the bottom is Class G. Inside the soft magenta shading it stops at 700 ft above the ground. Outside it, usually 1,200 ft.",
+               "GH": "Class G reaches higher here than usual.",
+               "B": f"Solid blue lines. The label is ceiling over floor, in hundreds of feet: look for {hi_} over {lo_}.",
+               "C": f"Solid magenta lines. The label is ceiling over floor, in hundreds of feet: look for {hi_} over {lo_}. A T for the ceiling means it goes up to the Class B above.",
+               "D": "A dashed blue line. The number in the small dashed box is the ceiling in hundreds of feet. A minus sign means up to, but not including, that height."}[l["key"]]
         qs.append({"layer": i, "q": "You're at 18,000 ft. Which airspace are you in?" if i == 0 else "Going down. What's the next airspace?", **_opts(rng, right, wrong), "explain": why})
         if l["key"] not in ("GH",):
             qs.append({"layer": i, "q": f"What do you need to enter {r['name']}?", **enter_question(rng, l["key"])})
         if l["key"] != "A":
             qs.append({"layer": i, "q": f"VFR weather in {r['name']}, by {'night' if night else 'day'}?", **weather_question(rng, l["key"], night)})
-    side = "right over" if abs(x) < 1.5 else f"{abs(x):.0f} NM from"
-    return {"x": round(x, 1), "where": f"{side} {place}", "layers": [{**l, "title": RULES[l["key"]]["name"], "range": "18,000 ft MSL and up" if l["cls"] == "A" else f"{_alt(l['hi'], ground)} to {_alt(l['lo'], ground)}",
+    return {"x": 0, "where": where, "layers": [{**l, "title": RULES[l["key"]]["name"], "range": "18,000 ft MSL and up" if l["cls"] == "A" else f"{_alt(l['hi'], ground)} to {_alt(l['lo'], ground)}",
             "enter": RULES[l["key"]]["enter"], "wx": RULES[l["key"]]["night" if night else "day"], "gear": RULES[l["key"]]["gear"]} for l in layers], "qs": qs}
 
 
 # ── The page ──────────────────────────────────────────────────────────────────
 
-@st.cache_data(ttl=24 * 3600, max_entries=40, show_spinner=False)
-def _slice(icao):
+@st.cache_data(ttl=24 * 3600, max_entries=60, show_spinner=False)
+def _area(icao):
+    """Raw airspace around an airport: {name, lat, lon, elev, rows}"""
     a = get_airport(icao)
-    return {"name": (a["name"] or icao).title(), "elev": a["elevation_ft"] or 0, **slice_airspace(fetch(a["lat"], a["lon"]), a["lat"], a["lon"], a["elevation_ft"])}
+    return {"name": (a["name"] or icao).title(), "lat": a["lat"], "lon": a["lon"], "elev": a["elevation_ft"] or 0, "rows": fetch(a["lat"], a["lon"])}
 
 
-@st.cache_data(show_spinner=False)
-def _slice_backup():
-    b = bundled()
-    return {"name": b["name"], "elev": b["elev"], **slice_airspace(b["rows"], b["lat"], b["lon"], b["elev"])}
+@st.cache_data(max_entries=60, show_spinner=False)
+def _slice(icao, _b):
+    return {"name": _b["name"], "elev": _b["elev"], **slice_airspace(_b["rows"], _b["lat"], _b["lon"], _b["elev"])}
 
 
-@st.cache_data(ttl=24 * 3600, show_spinner=False)
-def _codes():
-    return taxi_map.airports()
+@st.cache_resource(max_entries=20, show_spinner=False)
+def _shapes_for(icao, _b):
+    return _shapes(_b["rows"], _b["lat"], _b["lon"], _b["elev"])
 
 
 @st.cache_resource
@@ -242,35 +300,62 @@ def _component():
     return st.components.v2.component("rho_airspace_game", css=QUIZ_CSS + CSS, js=JS)
 
 
+def _base(icao, name, ground, mode, night, seed, rng):
+    return {"id": f"{icao}{mode}{night}{seed}", "mode": mode, "icao": icao, "name": name, "ground": ground, "night": night, "seed": rng.randrange(10**6), "half": HALF_NM,
+            "rules": {k: {"name": r["name"], "box": r["boxn" if night else "box"], "enter": enter_question(rng, k), "wx": weather_question(rng, k, night)} for k, r in RULES.items()}}
+
+
 def payload(sl, icao, mode, night, seed):
     rng = random.Random(f"{seed}{icao}{mode}{night}")
-    ground = max(0, int(sl["elev"]))
-    d = {"id": f"{icao}{mode}{night}{seed}", "mode": mode, "icao": icao, "name": sl["name"], "ground": ground, "track": sl["track"], "cells": sl["cells"], "night": night, "seed": rng.randrange(10**6), "half": HALF_NM,
-         "rules": {k: {"name": r["name"], "box": r["boxn" if night else "box"], "enter": enter_question(rng, k), "wx": weather_question(rng, k, night)} for k, r in RULES.items()}}
-    if mode == "drill":
-        d["drill"] = build_drill(sl["cells"], ground, icao, night, rng)
-    return d
+    return {**_base(icao, sl["name"], max(0, int(sl["elev"])), "fly", night, seed, rng), "track": sl["track"], "cells": sl["cells"]}
+
+
+def drill_payload(b, shapes, icao, night, seed, spot=None):
+    """spot: (lat, lon) the pilot tapped on the chart, or None for a random one."""
+    rng = random.Random(f"{seed}{icao}{night}{spot}")
+    ground, k = max(0, int(b["elev"])), math.cos(math.radians(b["lat"])) * 60
+    x, y = ((spot[1] - b["lon"]) * k, (spot[0] - b["lat"]) * 60) if spot else random_spot(shapes, ground, rng)
+    lat, lon = b["lat"] + y / 60, b["lon"] + x / k
+    d = math.hypot(x, y)
+    where = f"right over {icao}" if d < 1 else f"{d:.0f} NM {_WINDS[int((math.degrees(math.atan2(x, y)) % 360 + 22.5) / 45) % 8]} of {icao}"
+    out = _base(icao, b["name"], ground, "drill", night, f"{seed}{spot}", rng)
+    out.update(half=14, cells=slice_airspace(b["rows"], lat, lon, b["elev"], half=14)["cells"], drill=build_drill(spot_column(shapes, x, y, ground), where, ground, night, rng),
+               chart={"lat": b["lat"], "lon": b["lon"], "spot": [round(lat, 5), round(lon, 5)], "reach": REACH_NM, "lines": chart_lines(shapes, ground)},
+               cheat=[[r["name"], r["enter"], r["night" if night else "day"], r["gear"]] for key, r in RULES.items() if key != "GH"])
+    return out
 
 
 def show_airspace_game():
     ss = st.session_state
     mode = st.segmented_control("Mode", ["Fly it", "Checkride question"], default="Fly it", key="ag_mode", label_visibility="collapsed") or "Fly it"
-    try:
-        codes = _codes()
-    except Exception:
-        codes = []
+    names = taxi_map.airport_names()
     c1, c2, c3 = st.columns([2, 1, 1], vertical_alignment="bottom")
-    icao = c1.selectbox("Airport", FEATURED + [c for c in codes if c not in FEATURED], key="ag_apt", help="Type a code to search")
+    icao = c1.selectbox("Airport" if mode == "Fly it" else "Chart around", FEATURED + [c for c in names if c not in FEATURED], format_func=taxi_map.label, key="ag_apt", help="Type a name or a code to search")
     night = (c2.segmented_control("Time", ["Day", "Night"], default="Day", key="ag_time") or "Day") == "Night"
-    if c3.button("New flight" if mode == "Fly it" else "New spot", key="ag_new", type="primary", use_container_width=True) or "ag_seed" not in ss:
+    if c3.button("New flight" if mode == "Fly it" else "Random spot", key="ag_new", type="primary", use_container_width=True) or "ag_seed" not in ss:
         ss.ag_seed = random.randrange(10**6)
+        ss.ag_spot = None
     try:
         with st.spinner("Loading the FAA's airspace..."):
-            sl = _slice(icao)
+            b = _area(icao)
     except Exception as e:
         print(f"[Rho] Airspace {icao}: {e!r}")
-        st.info(f"Rho couldn't load the airspace around {icao}, so here is Tampa (KTPA) from its saved copy.")
-        icao, sl = "KTPA", _slice_backup()
-    _component()(data=payload(sl, icao, "fly" if mode == "Fly it" else "drill", night, ss.ag_seed), key="airspace_game" if mode == "Fly it" else "airspace_drill")
-    st.caption(f"A real slice of the FAA's airspace, 30 NM each side of {icao}. Distances are to scale. Heights are stretched near the ground, and the ground is drawn flat at the airport's elevation. "
-               "For practice only: hours, TFRs and special use airspace aren't shown. Use a current chart to fly.")
+        st.info(f"Rho couldn't load the airspace around {taxi_map.label(icao)}, so here is Tampa from its saved copy.")
+        icao, b = "KTPA", bundled()
+    if mode == "Fly it":
+        _component()(data=payload(_slice(icao, b), icao, "fly", night, ss.ag_seed), key="airspace_game")
+        st.caption(f"A real slice of the FAA's airspace, 30 NM each side of {icao}. Distances are to scale, except beside clouds, where they're drawn 2.5 times wider so you can see them. "
+                   "Heights are stretched near the ground, and the ground is drawn flat at the airport's elevation. Hours, TFRs and special use airspace aren't shown.")
+        return
+    shapes = _shapes_for(icao, b)
+    spot = ss.get("ag_spot")
+    spot = spot[1:] if spot and spot[0] == icao else None
+
+    def picked():
+        p = (ss.get("airspace_drill") or {}).get("spot")
+        if p:
+            ss.ag_spot = (icao, float(p["lat"]), float(p["lon"]))
+
+    _component()(data=drill_payload(b, shapes, icao, night, ss.ag_seed, spot), key="airspace_drill", on_spot_change=picked)
+    st.caption("The chart is the FAA's sectional, straight from its server. It can be one edition behind, and the answers come from the FAA's current airspace data. "
+               "The ground is taken as the airport's elevation. Special use airspace and TFRs aren't asked about. Not for navigation.")

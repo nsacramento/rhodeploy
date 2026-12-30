@@ -102,7 +102,7 @@ export default function ({ data, parentElement }) {
   mb.innerHTML = ICON + '<span>Map</span>'; mb.setAttribute('aria-expanded', 'false'); view.append(cv, where, mb); root.append(brief, view, prog, track, box);
   const P = data.path, N = P.length - 1; let S = 0, raf = 0, mapEl = null;
   const pos = (s) => { const f = Math.max(0, Math.min(N, s / data.len * N)), i = Math.min(N - 1, Math.floor(f)), k = f - i; return [P[i][0] + (P[i + 1][0] - P[i][0]) * k, P[i][1] + (P[i + 1][1] - P[i][1]) * k]; };
-  const dirAt = (s) => { const a = pos(Math.max(0, s - 5)), b = pos(Math.min(data.len, s + 5)); return Math.atan2(b[0] - a[0], b[1] - a[1]); };
+  const dirAt = (s) => { const a = pos(Math.max(0, s - 7)), b = pos(Math.min(data.len, s + 7)); return Math.atan2(b[0] - a[0], b[1] - a[1]); };
 
   function draw() {
     const W = view.clientWidth || 360, H = Math.round(mapEl ? Math.min(560, Math.max(430, W * .7)) : Math.min(460, Math.max(270, W * .62))); if (cv.width !== W * DPR || cv.height !== H * DPR) { cv.width = W * DPR; cv.height = H * DPR; cv.style.height = H + 'px'; }
@@ -128,7 +128,7 @@ export default function ({ data, parentElement }) {
       for (const sd of [-1, 1]) for (let d = 4; d < L - 30; d += 30) { const o = sd * (r.w / 2 - 1.2), a = [r.a[0] + u[0] * d - u[1] * o, r.a[1] + u[1] * d + u[0] * o]; if (close(a, 240)) strip(a, [a[0] + u[0] * 30, a[1] + u[1] * 30], .9, '#fff'); }
       for (const [e, dir] of [[r.a, 1], [r.b, -1]]) if (close(e, 300)) for (let i = -4; i <= 4; i++) if (i) { const o = i * r.w / 10.5, a = [e[0] + dir * u[0] * 7 - u[1] * o, e[1] + dir * u[1] * 7 + u[0] * o]; strip(a, [a[0] + dir * u[0] * 42, a[1] + dir * u[1] * 42], 1.8, '#fff'); }
     }
-    for (const l of data.lines) if (close(l[0], 260) || close(l[l.length - 1], 260)) for (let i = 1; i < l.length; i++) strip(l[i - 1], l[i], .42, YEL);
+    for (const l of data.lines) for (let i = 1; i < l.length; i++) if (close(l[i], 230)) strip(l[i - 1], l[i], .42, YEL);
     for (const h of data.holds) if (close(h, 200)) {
       const u = [Math.sin(h[2] * RAD), Math.cos(h[2] * RAD)], n = [u[1], -u[0]], w = h[3] / 2;
       strip([h[0] - u[0] * .9, h[1] - u[1] * .9], [h[0] + u[0] * 4.4, h[1] + u[1] * 4.4], h[3], '#4b5563');
@@ -177,8 +177,8 @@ export default function ({ data, parentElement }) {
 
   function drive(to, then) {
     const from = S, d = to - from; if (d < 1 || matchMedia('(prefers-reduced-motion: reduce)').matches) { S = to; draw(); then(); return; }
-    const ms = Math.min(5200, Math.max(900, d * 14)), t0 = performance.now(); box.textContent = ''; box.append(el('div', 'tip', 'Taxiing...'));
-    const tick = (t) => { const k = Math.min(1, (t - t0) / ms), e = k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2; S = from + d * e; draw(); if (k < 1) raf = requestAnimationFrame(tick); else then(); }; raf = requestAnimationFrame(tick);
+    const ms = Math.min(8500, Math.max(1100, 700 + d * 17)), t0 = performance.now(); box.textContent = ''; box.append(el('div', 'tip', 'Taxiing. Tap the picture to skip ahead.')); let skip = false; cv.onclick = () => { skip = true; };
+    const tick = (t) => { const k = skip ? 1 : Math.min(1, (t - t0) / ms), r = .18, e = (k < r ? k * k / (2 * r) : k > 1 - r ? (1 - r) - (1 - k) * (1 - k) / (2 * r) : k - r / 2) / (1 - r); S = from + d * e; draw(); if (k < 1) raf = requestAnimationFrame(tick); else { cv.onclick = null; then(); } }; raf = requestAnimationFrame(tick);
   }
   go = () => {
     const n = data.stops.length; bar(n);

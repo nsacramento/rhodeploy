@@ -86,3 +86,5 @@ streamlit run app.py
   Saved copies for when the FAA doesn't answer live only in `rho/modules/`: `taxi_ksrq.json`, `airspace_ktpa.json`.
 - `source_check.py` runs every morning on GitHub (`.github/workflows/source-check.yml`) and emails you only if a source fails twice.
   GitHub pauses scheduled runs after 60 days without a push. Restart it under Actions.
+- `rho/modules/airport_names.json.gz`: airport names from the FAA frequency file. The checkride chart loads the FAA's sectional tiles
+  in the pilot's browser (`VFR_Sectional` on tiles.arcgis.com), with a lines-only view if they don't load.

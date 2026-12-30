@@ -10,6 +10,7 @@ piece ("A_B" is where A meets B), so the pieces form a network a taxi route can 
     Field(raw)              -> the network: .starts, .ends, .route(start, end)
 """
 
+import gzip
 import heapq
 import json
 import math
@@ -33,6 +34,25 @@ def _query(layer, **params):
     if "features" not in d:
         raise ValueError(f"{layer}: unexpected answer")
     return d["features"]
+
+
+_names = {}
+
+
+def airport_names():
+    """{'KTPA': 'Tampa International, FL', ...} for the lower 48, from the FAA's frequency file."""
+    if not _names:
+        try:
+            with gzip.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "airport_names.json.gz"), "rt") as fh:
+                _names.update(json.load(fh))
+        except Exception as e:
+            print(f"[Rho] Airport names: {e!r}")
+    return _names
+
+
+def label(icao):
+    n = airport_names().get(icao)
+    return f"{icao}: {n}" if n else icao
 
 
 def airports():
@@ -85,33 +105,48 @@ def _dist(a, b):
 
 
 def _midline(poly, a, b, depth=4):
-    """A path from a to b that stays near the middle of the pavement."""
+    """A path from a to b along the middle of the pavement. Straight unless the pavement bends."""
     d = _dist(a, b)
-    if d < 25 or depth == 0:
+    if d < 40 or depth == 0:
         return [a, b]
     m = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
     ux, uy = -(b[1] - a[1]) / d, (b[0] - a[0]) / d
-    cut = poly.intersection(LineString([(m[0] - ux * 300, m[1] - uy * 300), (m[0] + ux * 300, m[1] + uy * 300)]))
-    parts = [g for g in getattr(cut, "geoms", [cut]) if g.geom_type == "LineString" and g.length > 3]
-    if parts:
-        c = min(parts, key=lambda g: g.distance(Point(m)))
-        if c.length < 90:                # wider than that is an open area, where a straight line is fine
-            m = c.interpolate(0.5, normalized=True).coords[0]
-    return _midline(poly, a, m, depth - 1)[:-1] + _midline(poly, m, b, depth - 1)
+    cut = poly.intersection(LineString([(m[0] - ux * 200, m[1] - uy * 200), (m[0] + ux * 200, m[1] + uy * 200)]))
+    parts = [g for g in getattr(cut, "geoms", [cut]) if g.geom_type == "LineString" and g.length > 6]
+    if not parts:
+        return [a, b]
+    c = min(parts, key=lambda g: g.distance(Point(m)))
+    mid = c.interpolate(0.5, normalized=True).coords[0]
+    if c.length > 60 or _dist(mid, m) < 3.5:       # an open area, or already in the middle
+        return [a, b]
+    return _midline(poly, a, mid, depth - 1)[:-1] + _midline(poly, mid, b, depth - 1)
 
 
-def smooth(pts, step=4.0, rounds=3):
-    """Round the corners and space the points evenly."""
-    for _ in range(rounds):
-        out = [pts[0]]
-        for p, q in zip(pts, pts[1:]):
-            d = _dist(p, q)
-            k = min(0.25, 14 / d) if d else 0.25
-            out += [(p[0] + (q[0] - p[0]) * k, p[1] + (q[1] - p[1]) * k), (q[0] - (q[0] - p[0]) * k, q[1] - (q[1] - p[1]) * k)]
-        pts = out + [pts[-1]]
-    line = LineString(pts)
-    n = max(2, int(line.length / step))
-    return [line.interpolate(i / n, normalized=True).coords[0] for i in range(n + 1)]
+def smooth(pts, step=3.0, reach=11.0, slack=3.0):
+    """Straighten small wobbles, then round the corners evenly. The ends stay put."""
+    pts = [p for i, p in enumerate(pts) if i == 0 or _dist(p, pts[i - 1]) > 0.5]
+    if len(pts) < 2:
+        return pts
+    line = LineString(pts).simplify(slack)
+    if line.length < 6:
+        return [line.coords[0], line.coords[-1]]
+    n = max(2, round(line.length / 1.5))
+    d = line.length / n
+    raw = [line.interpolate(i * d).coords[0] for i in range(n + 1)]
+    w = max(1, round(reach / d))
+    for _ in range(3):                              # three moving averages are close to a bell curve
+        pre_x, pre_y = [0.0], [0.0]
+        for x, y in raw:
+            pre_x.append(pre_x[-1] + x)
+            pre_y.append(pre_y[-1] + y)
+        out = []
+        for i in range(n + 1):
+            k = min(w, i, n - i)
+            c = 2 * k + 1
+            out.append(((pre_x[i + k + 1] - pre_x[i - k]) / c, (pre_y[i + k + 1] - pre_y[i - k]) / c))
+        raw = out
+    keep = max(1, round(step / d))
+    return raw[:-1:keep] + [raw[-1]]
 
 
 class Piece:
